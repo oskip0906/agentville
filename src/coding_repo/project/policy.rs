@@ -1,0 +1,311 @@
+use super::{MAX_FILE, MAX_PATH, Map, check_size};
+use anyhow::{Result, ensure};
+use regex::Regex;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
+
+fn hidden(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn sensitive(name: &str) -> bool {
+    matches!(
+        name,
+        ".env"
+            | ".envrc"
+            | ".ssh"
+            | ".aws"
+            | ".gnupg"
+            | ".netrc"
+            | "_netrc"
+            | ".npmrc"
+            | ".pypirc"
+            | "secret"
+            | ".secret"
+            | "password"
+            | "passwords"
+            | "api_key"
+            | "private_key"
+            | "id_rsa"
+            | "id_dsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "credentials"
+            | "secrets"
+            | ".secrets"
+            | "service-account.json"
+            | "serviceaccount.json"
+    ) || (name.starts_with(".env.")
+        && !matches!(name, ".env.example" | ".env.sample" | ".env.template"))
+        || matches!(
+            name.rsplit('.').next(),
+            Some("env" | "pem" | "key" | "p12" | "pfx" | "jks" | "keystore" | "kdbx")
+        )
+        || (matches!(
+            name.rsplit('.').next(),
+            Some("json" | "yaml" | "yml" | "toml" | "ini" | "txt" | "conf" | "env")
+        ) && [
+            "secret",
+            "credential",
+            "private_key",
+            "password",
+            "api_key",
+            "token",
+        ]
+        .iter()
+        .any(|s| name.contains(s)))
+}
+
+pub(super) fn path_ok(path: &str) -> Result<()> {
+    ensure!(
+        path.len() <= MAX_PATH
+            && !path.starts_with(['-', '!'])
+            && !path.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
+            && !path.chars().any(hidden),
+        "Unsafe project path or path longer than {MAX_PATH} bytes."
+    );
+    ensure!(!secret(path), "Possible credential in a project path.");
+    for part in path.split('/') {
+        let name = part.to_ascii_lowercase();
+        let stem = name.split('.').next().unwrap().trim_end();
+        ensure!(
+            !part.is_empty()
+                && part.len() <= 255
+                && !part.ends_with(['.', ' '])
+                && !part.starts_with(' ')
+                && !matches!(stem, "aux" | "nul" | "prn" | "con" | "conin$" | "conout$")
+                && !(stem.len() == 4
+                    && stem.ends_with(|c: char| c.is_ascii_digit())
+                    && (stem.starts_with("com") || stem.starts_with("lpt")))
+                && !matches!(name.as_str(), ".git" | ".gitconfig" | ".git-credentials")
+                && !name.starts_with("git~")
+                && !name.starts_with(".git~"),
+            "Unsafe path or Git metadata in {path}."
+        );
+        ensure!(
+            !sensitive(&name),
+            "Remove sensitive file {path} from the project."
+        );
+    }
+    Ok(())
+}
+
+// Source code routinely declares fields like 'token: String' and calls env
+// accessors. Look for credential values, not declarations or variable names.
+fn secret(text: &str) -> bool {
+    static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?ix)
+        -----BEGIN\x20+[^\r\n-]*PRIVATE\x20KEY
+        |\b(?:AKIA|ASIA)[A-Z0-9]{16}\b
+        |\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AIza|glpat-|[sr]k_(?:live|test)_)[\w-]{6,}
+        |\b(?:npm_|hf_|pypi-|dop_v1_|SG\.)[\w-]{12,}
+        |\beyJ[\w-]+\.[\w-]+\.[\w-]+
+        |\bbearer\s+[\w.+/=-]{6,}|\bbasic\s+[\w+/]{8,}={1,2}
+        |://[^\s/]+@|[?&](?:auth|key|sig|signature|x-amz-credential|x-amz-signature|x-goog-signature)=\S
+        |(?:password|passwd|passphrase|pwd|secret|token|authorization|cookie
+            |(?:api|private|secret|access|signing|encryption|account)[_-]?key(?:[_-]?id)?)
+            [0-9]*(?:[-_](?:prod|production|dev|test|staging|local|qa))?["']?\s*[:=]\s*["'\x60][^"'\x60\r\n]+
+        |--(?:[\w-]+-)?(?:password|passwd|secret|token|api-key)(?:\s+|=)["'\x60]?[\w.+/=-]+
+    "#).unwrap()
+    });
+    static BARE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?imx)
+        (?:password|passwd|passphrase|pwd|secret|token|authorization|cookie|(?:api|private|secret|access|signing|encryption|account)[_-]?key)
+        [0-9]*(?:[-_](?:prod|production|dev|test|staging|local|qa))?\s*[:=]\s*([\w+/!@%&=.-]+)\s*(?:$|;|\x23)
+    ").unwrap()
+    });
+    SECRET.is_match(text)
+        || BARE.captures_iter(text).any(|m| {
+            !matches!(
+                &m[1],
+                "String" | "str" | "string" | "null" | "None" | "undefined"
+            )
+        })
+}
+
+pub(super) fn validate(files: &Map) -> Result<()> {
+    check_size(files.len(), files.values().map(String::len).sum())?;
+    // Reject ambiguous names and file/directory collisions before staging.
+    let mut names = BTreeMap::new();
+    for (path, text) in files {
+        path_ok(path)?;
+        for end in path.match_indices('/').map(|(i, _)| i).chain([path.len()]) {
+            let name = &path[..end];
+            let previous = names.entry(name.to_lowercase()).or_insert(name);
+            ensure!(
+                *previous == name && (end == path.len() || !files.contains_key(name)),
+                "Conflicting project paths: {previous} and {path}."
+            );
+        }
+        ensure!(text.len() <= MAX_FILE, "{path} exceeds 256 KiB.");
+        ensure!(
+            !text
+                .chars()
+                .any(|c| hidden(c) && !matches!(c, '\n' | '\r' | '\t')),
+            "Binary or unsafe control characters in {path}."
+        );
+        ensure!(
+            !secret(text),
+            "Possible credential in {path}. Remove secrets before review."
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn protected(path: &str) -> bool {
+    let stem = path.rsplit('/').next().unwrap().split('.').next().unwrap();
+    let lower = path.to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap();
+    lower.split('/').any(|part| {
+        part.starts_with('.')
+            || matches!(
+                part,
+                "ci" | "config"
+                    | "configs"
+                    | "configuration"
+                    | "settings"
+                    | "e2e"
+                    | "cypress"
+                    | "playwright"
+                    | "coverage"
+                    | "snapshots"
+                    | "testdata"
+                    | "testcases"
+                    | "testing"
+                    | "mocks"
+                    | "specs"
+                    | "__mocks__"
+                    | "testresources"
+                    | "benchmarks"
+                    | "benches"
+            )
+            || part.split(['.', '-', '_']).any(|s| {
+                matches!(
+                    s,
+                    "test"
+                        | "tests"
+                        | "spec"
+                        | "fixture"
+                        | "fixtures"
+                        | "snapshot"
+                        | "snapshots"
+                        | "conftest"
+                        | "pytest"
+                        | "unittest"
+                        | "config"
+                        | "settings"
+                        | "manifest"
+                )
+            })
+    }) || name.starts_with("test")
+        || name.starts_with("spec_")
+        || name.starts_with("pipfile.")
+        || name.starts_with("gemfile.")
+        || name.starts_with("dockerfile")
+        || name.starts_with("requirements")
+        || ["Test", "Tests", "Spec", "Config", "Fixture"]
+            .iter()
+            .any(|s| stem.ends_with(s))
+        || matches!(
+            name,
+            "makefile"
+                | "gnumakefile"
+                | "procfile"
+                | "jenkinsfile"
+                | "gemfile"
+                | "rakefile"
+                | "pipfile"
+                | "go.mod"
+                | "go.sum"
+                | "setup.py"
+                | "build.rs"
+                | "cmakelists.txt"
+                | "meson.build"
+                | "package.swift"
+                | "workspace"
+                | "build"
+                | "gradlew"
+                | "mvnw"
+                | "justfile"
+                | "bun.lockb"
+        )
+        || matches!(
+            name.rsplit('.').next(),
+            Some(
+                "json"
+                    | "jsonc"
+                    | "json5"
+                    | "yaml"
+                    | "yml"
+                    | "toml"
+                    | "ini"
+                    | "cfg"
+                    | "conf"
+                    | "lock"
+                    | "xml"
+                    | "properties"
+                    | "gradle"
+                    | "kts"
+                    | "snap"
+                    | "golden"
+                    | "feature"
+                    | "props"
+                    | "targets"
+                    | "csproj"
+                    | "fsproj"
+                    | "sln"
+                    | "gemspec"
+                    | "cmake"
+                    | "bazel"
+            )
+        )
+}
+
+#[derive(Default)]
+pub(super) struct Locks<'a> {
+    deny: BTreeSet<&'a str>,
+    allow: BTreeSet<&'a str>,
+}
+
+impl<'a> Locks<'a> {
+    pub(super) fn parse(locks: &'a str) -> Result<Self> {
+        let mut rules = Self::default();
+        for line in locks.lines().filter(|s| !s.trim().is_empty()) {
+            if let Some(path) = line.strip_prefix('!') {
+                ensure!(!path.ends_with('/'), "Unlock one exact file at a time.");
+                path_ok(path)?;
+                ensure!(
+                    !matches!(
+                        path.rsplit('/')
+                            .next()
+                            .unwrap()
+                            .to_ascii_lowercase()
+                            .as_str(),
+                        ".gitattributes" | ".gitmodules"
+                    ),
+                    "Cannot unlock Git metadata: {path}."
+                );
+                rules.allow.insert(path);
+            } else {
+                path_ok(line.strip_suffix('/').unwrap_or(line))?;
+                rules.deny.insert(line);
+            }
+        }
+        Ok(rules)
+    }
+
+    pub(super) fn blocks(&self, path: &str) -> bool {
+        self.deny.contains(path)
+            || path
+                .match_indices('/')
+                .any(|(i, _)| self.deny.contains(&path[..=i]))
+            || (!self.allow.contains(path) && protected(path))
+    }
+
+    pub(super) fn check(&self, path: &str) -> Result<()> {
+        ensure!(!self.blocks(path), "Locked project file: {path}.");
+        Ok(())
+    }
+}

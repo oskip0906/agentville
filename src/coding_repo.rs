@@ -13,6 +13,9 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[allow(dead_code)]
+pub mod project;
+
 type Map = BTreeMap<String, String>;
 const MAX_FILE: usize = 2048;
 const MAX_TREE: usize = 512 * 1024;
@@ -236,6 +239,11 @@ impl Git {
 
     fn open(root: &str, paths: &[String]) -> Result<Self> {
         paths_ok(paths.iter())?;
+        Self::open_repo(root, Some(paths))
+    }
+
+    // Project mode reads the entire committed tree, without a path selection.
+    fn open_repo(root: &str, selection: Option<&[String]>) -> Result<Self> {
         let mut git = Self::new()?;
         let root = Path::new(root);
         ensure!(
@@ -251,12 +259,12 @@ impl Git {
         for ancestor in root.ancestors() {
             check_dir(ancestor)?;
         }
-        for name in paths {
+        for name in selection.unwrap_or_default() {
             let path = root.join(name);
             check_optional_file(&path)?;
         }
         let dir = root.join(".git");
-        check_dir(&dir)?;
+        check_dir(&dir).context("Choose a standalone Git checkout with a local .git directory.")?;
         // Bound the metadata walk and reject redirects and special files even
         // below an object fan-out directory or a nested branch namespace.
         let mut budget = 50_000;
@@ -315,22 +323,30 @@ impl Git {
                         | "user.email"
                 ) || key.starts_with("branch.")
                     || (key.starts_with("remote.")
-                        && (key.ends_with(".url") || key.ends_with(".fetch"))),
-                UNSAFE
+                        && (key.ends_with(".url") || key.ends_with(".fetch")))
+                    || (selection.is_none() && project::ordinary_config(key)),
+                "Unsupported local Git setting. Check repository configuration."
             );
         }
         git.dir = dir;
         Ok(git)
     }
 
-    fn read(&self, paths: &[String]) -> Result<(String, Map, Vec<u8>)> {
-        let head = self.run(&["rev-parse", "--verify", "HEAD"], &[], 64)?;
+    fn head(&self) -> Result<String> {
+        let head = self
+            .run(&["rev-parse", "--verify", "HEAD"], &[], 64)
+            .context("Expected a local repository with a committed HEAD.")?;
         let base = oid(&head)?;
         ensure!(
             self.run(&["cat-file", "-t", base], &[], 32)? == b"commit\n",
             UNSAFE
         );
-        let tree = self.run(&["ls-tree", "-z", base], &[], MAX_TREE)?;
+        Ok(base.to_owned())
+    }
+
+    fn read(&self, paths: &[String]) -> Result<(String, Map, Vec<u8>)> {
+        let base = self.head()?;
+        let tree = self.run(&["ls-tree", "-z", &base], &[], MAX_TREE)?;
         let mut files = Map::new();
         for row in tree.split(|&b| b == 0).filter(|r| !r.is_empty()) {
             let (header, name) = entry(row)?;
@@ -354,7 +370,7 @@ impl Git {
             }
         }
         check_files(&files)?;
-        Ok((base.to_owned(), files, tree))
+        Ok((base, files, tree))
     }
 }
 
@@ -459,10 +475,14 @@ pub fn apply(root: &str, base: &str, changed: &Map) -> Result<String> {
         }
     }
     let tree_id = git.run(&["mktree", "-z"], &tree, 64)?;
+    publish(&git, base, oid(&tree_id)?)
+}
+
+fn publish(git: &Git, base: &str, tree: &str) -> Result<String> {
     let commit = git.run(
         &[
             "commit-tree",
-            oid(&tree_id)?,
+            tree,
             "-p",
             base,
             "-m",
@@ -494,7 +514,7 @@ pub fn apply(root: &str, base: &str, changed: &Map) -> Result<String> {
 mod tests {
     use super::*;
 
-    fn local(root: &Path, args: &[&str]) -> String {
+    pub(super) fn local(root: &Path, args: &[&str]) -> String {
         let mut cmd = Command::new("git");
         cmd.env_clear()
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -521,7 +541,7 @@ mod tests {
         String::from_utf8(out.stdout).unwrap()
     }
 
-    fn fixture() -> Result<(TempDir, String, [String; 2])> {
+    pub(super) fn fixture() -> Result<(TempDir, String, [String; 2])> {
         let dir = tempfile::tempdir()?;
         let root = dir.path().canonicalize()?;
         local(&root, &["init", "--template=", "-b", "main"]);

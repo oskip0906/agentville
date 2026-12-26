@@ -1,0 +1,354 @@
+use super::*;
+use crate::coding_repo::tests::{fixture, local};
+use std::path::Path;
+
+fn map(pairs: &[(&str, &str)]) -> Map {
+    pairs
+        .iter()
+        .map(|(p, t)| (p.to_string(), t.to_string()))
+        .collect()
+}
+
+#[test]
+fn exports_exact_nested_tree_without_touching_checkout_or_reflog() -> Result<()> {
+    let (_dir, root, _) = fixture()?;
+    let repo = Path::new(&root);
+    let script = "apps/web/bin/run.sh";
+    let directory = repo.join("apps/web/bin");
+    fs::create_dir_all(&directory)?;
+    fs::write(repo.join(script), "#!/bin/sh\nexit 1\n")?;
+    fs::write(directory.join("empty"), "")?;
+    fs::write(repo.join("apps/web/page.ts"), "const v = 1;\n")?;
+    fs::write(repo.join(".gitattributes"), "*.sh -diff\n")?;
+    local(repo, &["add", "."]);
+    local(repo, &["update-index", "--chmod=+x", script]);
+    local(repo, &["commit", "-m", "nested"]);
+    for (key, value) in [
+        ("pull.rebase", "true"),
+        ("push.default", "simple"),
+        ("commit.gpgsign", "true"),
+        ("user.signingkey", "fixture"),
+        ("core.autocrlf", "true"),
+    ] {
+        local(repo, &["config", key, value]);
+    }
+    fs::write(repo.join(script), "staged")?;
+    local(repo, &["add", script]);
+    fs::write(repo.join(script), "dirty")?;
+    let state = || {
+        [
+            ".git/HEAD",
+            ".git/index",
+            ".git/logs/HEAD",
+            ".git/logs/refs/heads/main",
+            script,
+        ]
+        .map(|p| fs::read(repo.join(p)).unwrap())
+    };
+    let before = state();
+    let (sha, base) = snapshot(&root)?;
+    assert_eq!(base[script], "#!/bin/sh\nexit 1\n");
+    assert_eq!(base["apps/web/bin/empty"], "");
+    let mut next = base.clone();
+    edit(&mut next, script, Some("#!/bin/sh\r\nexit 0\r\n"), "")?;
+    edit(&mut next, "apps/web/page.ts", None, "")?;
+    edit(&mut next, "lib/core/new text.txt", Some("é\n"), "")?;
+    let patch = diff(&base, &next, "")?;
+    assert!(patch.contains("+exit 0") && patch.contains("-const v") && patch.contains("+é"));
+    assert!(!patch.contains("one.py"));
+    let branch = apply(&root, &sha, &next, "")?;
+    assert!(branch.starts_with("agentville-"));
+    assert_eq!(
+        local(repo, &["rev-parse", &format!("{branch}^")]).trim(),
+        sha
+    );
+    assert_eq!(
+        local(repo, &["diff", "--name-only", &sha, &branch]),
+        "apps/web/bin/run.sh\napps/web/page.ts\nlib/core/new text.txt\n"
+    );
+    for (path, text) in &next {
+        assert_eq!(&local(repo, &["show", &format!("{branch}:{path}")]), text);
+    }
+    assert!(local(repo, &["ls-tree", &branch, script]).starts_with("100755 "));
+    assert_eq!(before, state());
+    assert!(!repo.join("lib").exists());
+    Ok(())
+}
+
+#[test]
+fn locks_and_warnings_cover_new_existing_and_deleted_files() -> Result<()> {
+    let paths = [
+        "tests/a.rs",
+        "pkg/__tests__/a.ts",
+        "src/main.spec.ts",
+        "internal/a_test.go",
+        "src/test/java/A.java",
+        "fixtures/input",
+        "Cargo.toml",
+        "apps/web/package.json",
+        "pnpm-lock.yaml",
+        "vite.config.ts",
+        "Makefile",
+        ".github/workflows/ci.yml",
+        "ci/run",
+        "pyproject.toml",
+        "config/build.js",
+    ];
+    let base: Map = paths
+        .iter()
+        .map(|p| (p.to_string(), "one\n".into()))
+        .collect();
+    assert_eq!(locked(&base, "")?.len(), paths.len());
+    let mut next = base.clone();
+    for rules in [
+        "",
+        "tests/\n!tests/a.rs",
+        "!tests/a.rs\ntests/a.rs",
+        "!tests/",
+        "!tests/b.rs",
+    ] {
+        assert!(edit(&mut next, "tests/a.rs", None, rules).is_err());
+        assert_eq!(next, base);
+    }
+    let rules = "!tests/a.rs\r\n!Cargo.toml\n!test_new.py";
+    edit(&mut next, "tests/a.rs", None, rules)?;
+    edit(&mut next, "Cargo.toml", Some("two\n"), rules)?;
+    edit(&mut next, "test_new.py", Some(""), rules)?;
+    let patch = diff(&base, &next, rules)?;
+    for name in ["tests/a.rs", "Cargo.toml", "test_new.py"] {
+        assert!(
+            patch
+                .lines()
+                .any(|l| l.starts_with("!!! WARNING") && l.contains(name))
+        );
+    }
+    assert!(diff(&base, &next, "").is_err());
+    assert!(merge(&base, &[next], "").is_err());
+    assert!(edit(&mut Map::new(), "src/file", Some("x"), "src/").is_err());
+    edit(&mut Map::new(), "src2/file", Some("x"), "src/")?;
+    Ok(())
+}
+
+#[test]
+fn merge_is_relative_to_base_and_reports_all_conflicts() -> Result<()> {
+    let base = map(&[("src/a", "1"), ("lib/b", "2")]);
+    let left = map(&[("src/a", "3"), ("lib/b", "2"), ("new", "4")]);
+    let right = map(&[("src/a", "1"), ("new", "4")]);
+    assert_eq!(
+        merge(&base, &[left.clone(), right.clone()], "")?,
+        map(&[("src/a", "3"), ("new", "4")])
+    );
+    let divergent = map(&[("src/a", "5"), ("lib/b", "6"), ("new", "7")]);
+    let error = merge(&base, &[left, right, divergent], "")
+        .unwrap_err()
+        .to_string();
+    for path in ["src/a", "lib/b", "new"] {
+        assert!(error.contains(path), "{error}");
+    }
+    assert!(merge(&Map::new(), &[map(&[("d", "")]), map(&[("d/a", "")])], "").is_err());
+    Ok(())
+}
+
+#[test]
+fn rejects_unsafe_paths_credentials_and_ambiguous_trees() -> Result<()> {
+    for path in [
+        "",
+        "a/../b",
+        "/abs",
+        "./file",
+        "C:/file",
+        "a\\b",
+        "a//b",
+        "a/CON.txt",
+        "a/.Git/config",
+        "a/GIT~1/HEAD",
+        "a/file.",
+        "a/\n",
+        ".env",
+        "keys/id_rsa",
+        "foo/.env.local",
+        "ops/credentials.json",
+        "key.pem",
+        ".gitmodules",
+        ".gitattributes",
+    ] {
+        assert!(
+            edit(&mut Map::new(), path, Some("content"), &format!("!{path}")).is_err(),
+            "{path:?}"
+        );
+    }
+    for body in [
+        "\0",
+        "password = 'example'",
+        "API_KEY=example",
+        "-----BEGIN PRIVATE KEY-----",
+        "ghp_abcdefghijklmnop",
+        "Authorization: Bearer abcdefgh",
+        "https://user:password@example.org",
+    ] {
+        assert!(
+            diff(&Map::new(), &map(&[("a", body)]), "!a").is_err(),
+            "{body}"
+        );
+    }
+    assert!(validate(&map(&[("src/a", ""), ("Src/B", "")])).is_err());
+    validate(&map(&[(
+        "src/token.rs",
+        "pub token: String,\nlet password = std::env::var(\"PASSWORD\");",
+    )]))?;
+    Ok(())
+}
+
+#[test]
+fn limits_bound_the_complete_change_and_actual_patch() -> Result<()> {
+    let many = |n| {
+        (0..n)
+            .map(|i| (format!("p/{i}"), String::new()))
+            .collect::<Map>()
+    };
+    assert!(validate(&many(2001)).is_err());
+    let large = (0..33)
+        .map(|i| (format!("p/{i}"), "x".repeat(MAX_FILE)))
+        .collect();
+    assert!(validate(&large).is_err());
+    assert!(validate(&map(&[("a", &"x".repeat(MAX_FILE + 1))])).is_err());
+    assert!(diff(&Map::new(), &many(65), "").is_err());
+    assert!(
+        diff(
+            &map(&[("a", &"x".repeat(MAX_CHANGED + 1))]),
+            &Map::new(),
+            ""
+        )
+        .is_err()
+    );
+    let old = map(&[("a", &"a".repeat(MAX_CHANGED))]);
+    let new = map(&[("a", &"b".repeat(MAX_CHANGED))]);
+    assert!(
+        diff(&old, &new, "")
+            .unwrap_err()
+            .to_string()
+            .contains("256 KiB")
+    );
+    Ok(())
+}
+
+#[test]
+fn revalidates_before_publish_and_rejects_stale_head() -> Result<()> {
+    let (_dir, root, _) = fixture()?;
+    let repo = Path::new(&root);
+    let (base, mut files) = snapshot(&root)?;
+    assert!(apply(&root, &base, &files, "").is_err());
+    files.insert("tests/check.rs".into(), "test".into());
+    assert!(apply(&root, &base, &files, "").is_err());
+    files.insert("tests/check.rs".into(), "password='example'".into());
+    assert!(apply(&root, &base, &files, "!tests/check.rs").is_err());
+    files.remove("tests/check.rs");
+    files.remove("one.py");
+    local(repo, &["commit", "--allow-empty", "-m", "advanced"]);
+    assert!(
+        apply(&root, &base, &files, "")
+            .unwrap_err()
+            .to_string()
+            .contains("changed")
+    );
+    assert_eq!(
+        local(repo, &["branch", "--format=%(refname:short)"]),
+        "main\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_non_text_and_gitlinks() -> Result<()> {
+    let (_dir, root, _) = fixture()?;
+    let repo = Path::new(&root);
+    for bytes in [
+        vec![0xff],
+        vec![0],
+        vec![b'Z'; MAX_FILE + 1],
+        b"api_key = 'example'".to_vec(),
+    ] {
+        fs::write(repo.join("one.py"), bytes)?;
+        local(repo, &["commit", "-am", "invalid"]);
+        assert!(snapshot(&root).is_err());
+    }
+    let head = local(repo, &["rev-parse", "HEAD"]);
+    local(
+        repo,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{},sub", head.trim()),
+        ],
+    );
+    local(repo, &["commit", "-m", "submodule"]);
+    assert!(
+        snapshot(&root)
+            .unwrap_err()
+            .to_string()
+            .contains("submodule")
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn blocks_redirected_paths_and_never_runs_repository_hooks() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (_dir, root, _) = fixture()?;
+    let repo = Path::new(&root);
+    let (base, mut files) = snapshot(&root)?;
+    files.insert("alias/new".into(), "content".into());
+    symlink("docs", repo.join("alias"))?;
+    assert!(apply(&root, &base, &files, "").is_err());
+    fs::remove_file(repo.join("alias"))?;
+    let hook = repo.join(".git/hooks/reference-transaction");
+    fs::create_dir_all(hook.parent().unwrap())?;
+    fs::write(&hook, "#!/bin/sh\nexit 1\n")?;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+    apply(&root, &base, &files, "")?;
+    fs::rename(repo.join("docs"), repo.join("old"))?;
+    symlink("old", repo.join("docs"))?;
+    assert!(snapshot(&root).is_err());
+    local(repo, &["add", "-A"]);
+    local(repo, &["commit", "-m", "tracked link"]);
+    fs::remove_file(repo.join("docs"))?;
+    assert!(snapshot(&root).unwrap_err().to_string().contains("symlink"));
+    Ok(())
+}
+
+#[test]
+fn batches_two_thousand_files_and_rejects_one_more() -> Result<()> {
+    let (_dir, root, _) = fixture()?;
+    let repo = Path::new(&root);
+    let folder = repo.join("many");
+    fs::create_dir(&folder)?;
+    for i in 3..MAX_FILES {
+        fs::write(folder.join(i.to_string()), format!("value {i}\n"))?;
+    }
+    local(repo, &["add", "."]);
+    local(repo, &["commit", "-m", "full"]);
+    let (_, files) = snapshot(&root)?;
+    assert_eq!(files.len(), MAX_FILES);
+    assert_eq!(files["many/1999"], "value 1999\n");
+    fs::write(folder.join("more"), "")?;
+    local(repo, &["add", "."]);
+    local(repo, &["commit", "-m", "too many"]);
+    assert!(snapshot(&root).unwrap_err().to_string().contains("2000"));
+    Ok(())
+}
+
+#[test]
+fn can_export_an_empty_tree_from_detached_head() -> Result<()> {
+    let (_dir, root, _) = fixture()?;
+    let repo = Path::new(&root);
+    local(repo, &["update-ref", "--no-deref", "HEAD", "HEAD"]);
+    let (base, _) = snapshot(&root)?;
+    let log = fs::read(repo.join(".git/logs/HEAD"))?;
+    let branch = apply(&root, &base, &Map::new(), "")?;
+    assert!(local(repo, &["ls-tree", &branch]).is_empty());
+    assert_eq!(local(repo, &["rev-parse", "HEAD"]).trim(), base);
+    assert_eq!(fs::read(repo.join(".git/logs/HEAD"))?, log);
+    Ok(())
+}
