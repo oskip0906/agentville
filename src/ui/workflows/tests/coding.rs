@@ -387,6 +387,11 @@ fn repository_consent_binds_scope_and_requires_fresh_dependency_trust_in_both_vi
         assert_eq!(sent["confirmed"], true);
         assert_eq!(sent["reviewId"], cmd["reviewId"]);
         assert_eq!(sent["turnLimit"], 30);
+        let scope = crate::collaboration::coding::repository::scope(&p).unwrap();
+        assert_eq!(
+            sent["confirmDependencies"],
+            crate::collaboration::coding::repository::confirmation(&scope, &cmd["reviewId"])
+        );
         assert_eq!(sent["confirmProvider"], "chatgpt");
     }
 }
@@ -532,6 +537,40 @@ fn branch_confirmation_repeats_the_warning_and_diff_without_reauthorizing_mounts
         assert!(warning.contains("tests/math.rs"));
         assert!(dialog.body.contains("/tmp/fixture"));
         assert_eq!(dialog.command["token"], "saved");
+        assert!(commands.try_recv().is_err());
+    }
+}
+
+#[test]
+fn remembered_dependencies_still_require_a_fresh_cost_review() {
+    if !crate::ui::coding::SUPPORTED {
+        return;
+    }
+    let mut p = repository();
+    p["brief"]["coding"]["deps"] = json!("");
+    p["brief"]["coding"]["detected"] = json!(["/tmp/fixture/node_modules => node_modules"]);
+    p["brief"]["coding"]["exclude"] = json!(["venv"]);
+    let draft = crate::ui::coding::request(&p["brief"]["coding"]);
+    assert!(draft.get("detected").is_none());
+    assert_eq!(draft["exclude"], json!(["venv"]));
+    for trusted in [false, true] {
+        p["dependenciesTrusted"] = json!(trusted);
+        let (mut app, commands) = app_for_render(&p);
+        app.selected = "workflow".into();
+        let cmd = start_command(&p, false, "30").unwrap();
+        app.start_saved(&p, cmd);
+        let dialog = app.confirmation.as_ref().unwrap();
+        assert_eq!(dialog.dependency_trust, (!trusted).then_some(false));
+        for phrase in [
+            "only as good as the tests",
+            "Protected inputs",
+            "/usr/bin",
+            "node_modules",
+            "charges",
+            "Turn limit",
+        ] {
+            assert!(dialog.body.contains(phrase), "{phrase}");
+        }
         assert!(commands.try_recv().is_err());
     }
 }

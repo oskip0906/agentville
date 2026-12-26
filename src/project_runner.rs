@@ -16,6 +16,55 @@ type Map = BTreeMap<String, String>;
 ))]
 mod linux;
 
+#[cfg(not(all(
+    target_os = "linux",
+    target_env = "gnu",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+mod linux {
+    use super::*;
+    pub(crate) fn check_folders(_: &str) -> Result<()> {
+        Ok(())
+    }
+
+    pub(crate) fn suggestions(
+        _: &std::path::Path,
+        _: Option<&std::path::Path>,
+        _: &Map,
+        _: &str,
+        _: &str,
+        _: &[String],
+    ) -> Vec<String> {
+        Vec::new()
+    }
+}
+pub(crate) use linux::{check_folders, suggestions};
+
+// Never quote a command line, host path or arbitrary tool output in a blocker.
+pub(crate) fn identifier(value: &str) -> Option<&str> {
+    (!value.is_empty()
+        && value.len() <= 100
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"@._-/+".contains(&b))
+        && !value.starts_with(['/', '.'])
+        && !crate::coding_repo::project::secret(value)
+        && crate::memory::check_credentials(value).is_ok())
+    .then_some(value)
+}
+
+pub(crate) fn destination(dest: &str) -> &str {
+    match dest {
+        "@rustup" => "stable Rust",
+        "@cargo" => "the public Cargo registry",
+        "@tools" => "custom tools (@tools)",
+        _ => identifier(dest)
+            .or_else(|| (dest == ".venv").then_some(dest))
+            .unwrap_or("the selected mapping"),
+    }
+}
+
 pub(crate) fn parse(command: &str) -> Result<Vec<Vec<String>>> {
     ensure!(command.len() <= 8192, "Check commands exceed 8192 bytes.");
     let mut commands = Vec::new();

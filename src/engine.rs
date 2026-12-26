@@ -291,6 +291,10 @@ impl Engine {
         }
         collaboration::recall::project_settings(&mut p);
         coding::project_controls(&mut p);
+        if let Some(scope) = coding::repository::scope(&p) {
+            p["dependenciesTrusted"] =
+                json!(self.store.dependency_trust(s(&p, "id"))? == Some(scope));
+        }
         p["collaboration"] = json!({"available":true,"codex":self.configured,"model":self.model});
         let connection = self.client.connection(s(&p, "t3Project"));
         Ok(json!({"projects":projects,"project":p,"connection":connection}))
@@ -350,7 +354,11 @@ impl Engine {
                     export = coding::control(&mut p, c)?;
                 }
                 "saveBrief" => {
+                    let old_scope = coding::repository::scope(&p);
                     workflow::save(&mut p, c)?;
+                    if coding::repository::scope(&p) != old_scope {
+                        self.store.clear_dependency_trust(s(&p, "id"))?;
+                    }
                     if workflow::collaborative(&p["brief"]) {
                         let mut hashes = json!({});
                         for member in rows(&p["brief"], "team") {
@@ -387,6 +395,20 @@ impl Engine {
                                 &self.model
                             };
                             let mut auth = collaboration::LiveRun::authorize(&mut p, c, model)?;
+                            if let Some(scope) = coding::repository::scope(&p) {
+                                let id = s(&p, "id");
+                                if self.store.dependency_trust(id)?.as_ref() != Some(&scope) {
+                                    ensure!(
+                                        c["confirmDependencies"]
+                                            == coding::repository::confirmation(
+                                                &scope,
+                                                &c["reviewId"]
+                                            ),
+                                        "Review and trust these dependency folders before starting."
+                                    );
+                                    self.store.trust_dependencies(id, &scope)?;
+                                }
+                            }
                             auth.checkpoint(&p["workflow"]);
                             authorized = Some(auth);
                         } else {

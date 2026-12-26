@@ -3,6 +3,7 @@
 use super::{inspector::field, *};
 
 mod repository;
+pub(super) use repository::FolderPicker;
 
 pub(super) const SUPPORTED: bool = cfg!(all(
     target_os = "linux",
@@ -23,7 +24,11 @@ pub(super) fn repository(b: &Value) -> bool {
 
 pub(super) fn request(c: &Value) -> Value {
     if c["kind"] == "repository" {
-        json!({"kind":"repository", "root":c["root"], "checks":c["checks"], "locks":c["locks"], "deps":c["deps"]})
+        let mut draft = json!({"kind":"repository", "root":c["root"], "checks":c["checks"], "locks":c["locks"], "deps":c["deps"]});
+        if c["exclude"].is_array() {
+            draft["exclude"] = c["exclude"].clone();
+        }
+        draft
     } else if c.is_object() {
         // Saving a revision always asks the engine to resolve HEAD again.
         json!({"root":c["root"], "files":c["files"], "checks":c["checks"]})
@@ -51,9 +56,9 @@ pub(super) fn requirements(ui: &mut Ui, repository: bool) {
     });
 }
 
-pub(super) fn editor(ui: &mut Ui, c: &mut Value) {
+pub(super) fn editor(ui: &mut Ui, c: &mut Value, picker: &mut Option<FolderPicker>) {
     if c["kind"] == "repository" {
-        return repository::editor(ui, c);
+        return repository::editor(ui, c, picker);
     }
     title(ui, "Python coding team");
     small(

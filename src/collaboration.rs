@@ -65,6 +65,13 @@ impl LiveRun {
                 && c["reviewId"] == review,
             "Review the current provider, model, brief, team and turn limit before authorizing charges."
         );
+        let repository = if repository::enabled(&p["workflow"]) {
+            let files = repository::pinned(&p["brief"])?;
+            crate::project_runner::check_folders(&repository::dependencies(&p["brief"]["coding"]))?;
+            Some(files)
+        } else {
+            None
+        };
         let w = &mut p["workflow"];
         w["model"] = json!(model);
         w["dispatched"] = json!(0);
@@ -78,9 +85,7 @@ impl LiveRun {
             review,
             dispatched: 0,
             coding_state: None,
-            repository: repository::enabled(w)
-                .then(|| repository::pinned(&w["brief"]))
-                .transpose()?,
+            repository,
         })
     }
 }

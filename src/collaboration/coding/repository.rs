@@ -8,7 +8,43 @@ pub fn enabled(w: &Value) -> bool {
     w["brief"]["coding"]["kind"] == "repository"
 }
 
+pub const OPTIONS: [(&str, &str); 4] = [
+    ("@rustup", "Stable Rust from rustup"),
+    ("@cargo", "Public crates.io index and cached crates"),
+    ("node_modules", "Project node_modules"),
+    ("venv", "Project .venv or venv"),
+];
+
+pub fn dependencies(spec: &Value) -> String {
+    s(spec, "deps")
+        .lines()
+        .chain(rows(spec, "detected").iter().filter_map(Value::as_str))
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// Trust covers the ordered effective mappings, independent of the cost review,
+// HEAD, or edits to the objective. A different project or root cannot reuse it.
+pub fn scope(p: &Value) -> Option<String> {
+    let spec = &p["brief"]["coding"];
+    if spec["kind"] != "repository" {
+        return None;
+    }
+    let mappings = dependencies(spec);
+    (!mappings.is_empty()).then(|| digest(&json!([p["id"], spec["root"], mappings]).to_string()))
+}
+
+pub fn confirmation(scope: &str, review: &Value) -> String {
+    digest(&json!(["trust dependencies", scope, review]).to_string())
+}
+
 pub fn snapshot(b: &Value) -> Result<(Value, Files)> {
+    resolve(b, true)
+}
+
+fn resolve(b: &Value, detect: bool) -> Result<(Value, Files)> {
     ensure!(cfg!(target_os = "linux"), "Repository teams require Linux.");
     ensure!(
         b["mode"] == "chatgpt" && (4..=5).contains(&rows(b, "members").len()),
@@ -64,15 +100,59 @@ pub fn snapshot(b: &Value) -> Result<(Value, Files)> {
     }
     let (base, files) = project::snapshot(root)?;
     let locked = project::locked(&files, &rules(spec, &files)?)?;
-    Ok((
-        json!({"kind":"repository","base":base,"root":root,"checks":commands,"locks":locks,"deps":deps,
-        "locked":locked,"fileCount":files.len()}),
-        files,
-    ))
+    let mut resolved = json!({"kind":"repository","base":base,"root":root,"checks":commands,"locks":locks,"deps":deps,
+        "locked":locked,"fileCount":files.len()});
+    if detect {
+        let excluded: Vec<String> = spec
+            .get("exclude")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        ensure!(
+            excluded.len() <= OPTIONS.len()
+                && excluded.iter().all(|s| OPTIONS.iter().any(|(k, _)| s == k)),
+            "Invalid dependency selection."
+        );
+        if !excluded.is_empty() {
+            resolved["exclude"] = json!(excluded);
+        }
+        let found = project_runner::suggestions(
+            Path::new(root),
+            std::env::home_dir().as_deref(),
+            &files,
+            commands,
+            deps,
+            &excluded,
+        );
+        resolved["detected"] = json!(found);
+        let effective = dependencies(&resolved);
+        ensure!(
+            effective.lines().count() <= 32 && effective.len() <= 16384,
+            "Reduce the dependency list to 32 mappings and 16 KiB."
+        );
+    }
+    Ok((resolved, files))
 }
 
 pub fn pinned(b: &Value) -> Result<Files> {
-    let (spec, files) = snapshot(b)?;
+    // Old briefs authorize only their manual mappings until explicitly saved again.
+    let (spec, files) = resolve(b, b["coding"].get("detected").is_some())?;
+    if spec["detected"] != b["coding"]["detected"] {
+        let old = rows(&b["coding"], "detected");
+        let new = rows(&spec, "detected");
+        let changed = old
+            .iter()
+            .find(|v| !new.contains(v))
+            .or_else(|| new.iter().find(|v| !old.contains(v)))
+            .and_then(Value::as_str)
+            .and_then(|v| v.split_once("=>"))
+            .map(|(_, dest)| project_runner::destination(dest.trim()))
+            .unwrap_or("selected folders");
+        anyhow::bail!(
+            "Dependency change for {changed}. Restore the original installation or save the brief and review the new mappings."
+        );
+    }
     ensure!(
         spec == b["coding"],
         "Repository changed. Save and review the brief again."
@@ -532,7 +612,7 @@ pub(in crate::collaboration) fn contract(
             "Give result (concise integration summary covering owners and any failed candidate checks). The coordinator merges their exact changes and reruns every approved command on the combined copy."
         }
         Step::Check => {
-            "Review actual diff and criteria independently. Reject any defect immediately. If this page is sound and moreDiff is true, give action more and text (cumulative review notes) to review the next page before passing. Give revision (copy round), pass (boolean, false unless checksPassed), text (evidence or actionable defects including conflict paths or failed checks). Reject weakened checks and hardcoded solutions. Integrated exit codes are authoritative."
+            "Review actual diff and criteria independently. Reject any defect immediately. If this page is sound and moreDiff is true, give action more and text (cumulative review notes) to review the next page before passing. Give revision (copy round), pass (boolean, false unless checksPassed), text (evidence or actionable defects including conflict paths or failed checks). Check for false success even on exit 0. Reject early exits, skipped tests, weakened assertions, disabled checks and hardcoded answers. Verify that the intended tests actually ran and exercised the requested behavior."
         }
         _ => step.contract().1,
     })
@@ -569,40 +649,68 @@ pub(super) fn diagnostic(actual: &str) -> Result<String> {
 // Tools can successfully launch yet report that an offline package is absent.
 // Only classify the combined tree: another owner may supply a missing module.
 pub(super) fn missing_dependency(results: &[Value], files: &Files) -> Option<String> {
+    const NODE: &str = "Install packages outside AgentVille with npm ci or npm install, then enable node_modules and save again.";
+    const CARGO: &str =
+        "Run cargo fetch outside AgentVille, then enable the public Cargo registry and save again.";
+    const PYTHON: &str = "Install the package in .venv or venv built with /usr/bin/python3, then enable that environment and save again.";
+    let name = |text: &str| {
+        let token = text
+            .trim_start()
+            .trim_start_matches(['\'', '"', '`'])
+            .split(['\'', '"', '`', ' ', '\t', ':', '='])
+            .next()
+            .unwrap_or_default();
+        project_runner::identifier(token)
+            .unwrap_or("(name withheld)")
+            .to_owned()
+    };
     for result in results.iter().filter(|r| r["passed"] == false) {
         for line in s(result, "actual").lines() {
-            // A missing sibling is a repairable code defect. Node reports
-            // relative paths for require() and resolved paths for ESM. Python
-            // reports dotted names even for imports within the project.
-            let missing = if let Some((_, module)) = line.split_once(": No module named ") {
+            // Relative imports and references into a tracked package can be
+            // fixed by an owner during the normal review and replan cycle.
+            if let Some((_, module)) = line.split_once(": No module named ") {
+                let module = module.trim_start_matches(['\'', '"']);
                 let root = module
-                    .trim_start_matches(['\'', '"'])
                     .split(['.', '\'', '"', ' '])
                     .next()
                     .unwrap_or_default();
                 let package = format!("{root}/");
-                !root.is_empty()
+                if !root.is_empty()
                     && !files.contains_key(&format!("{root}.py"))
                     && !files.keys().any(|p| p.starts_with(&package))
+                {
+                    return Some(format!("Missing Python module {}. {PYTHON}", name(module)));
+                }
             } else if let Some((_, module)) = line
                 .split_once("Cannot find module ")
                 .or_else(|| line.split_once("Cannot find package "))
             {
                 let module = module.trim_start_matches(['\'', '"']);
-                !module.starts_with(['.', '/', '#']) && !module.starts_with("file:")
-            } else {
-                [
-                    "error: no matching package named",
-                    "error: failed to download ",
-                    "npm ERR! code ENOTCACHED",
-                ]
-                .iter()
-                .any(|pattern| line.contains(pattern))
-            };
-            if missing {
+                if !module.starts_with(['.', '/', '#']) && !module.starts_with("file:") {
+                    return Some(format!("Missing Node package {}. {NODE}", name(module)));
+                }
+            } else if let Some((_, package)) = line
+                .split_once("error: no matching package named ")
+                .or_else(|| line.split_once("error: failed to download "))
+                .or_else(|| {
+                    line.split_once("error: failed to select a version for the requirement ")
+                })
+            {
                 return Some(format!(
-                    "Missing offline dependency · {}",
-                    excerpt(line, 400)
+                    "Missing offline Cargo package {}. {CARGO}",
+                    name(package)
+                ));
+            } else if line.starts_with("npm ") && line.contains("code ENOTCACHED") {
+                return Some(format!("Missing npm package in the offline cache. {NODE}"));
+            } else if (line.starts_with("sh: ") || line.starts_with("/bin/sh: "))
+                && let Some((_, tool)) = line
+                    .split_once(": not found")
+                    .and_then(|(s, _)| s.rsplit_once(": "))
+                && !tool.contains('/')
+            {
+                return Some(format!(
+                    "Missing executable {}. {NODE} For other tools, map a bin folder to @tools.",
+                    name(tool)
                 ));
             }
         }
@@ -734,6 +842,47 @@ mod tests {
                 external,
                 "{diagnostic}"
             );
+        }
+    }
+
+    #[test]
+    fn dependency_blockers_include_a_safe_name_and_fix() {
+        for (line, expected, remedy) in [
+            (
+                "error: no matching package named `serde` found",
+                "serde",
+                "cargo fetch",
+            ),
+            (
+                "error: failed to download `anyhow v1.0.0`",
+                "anyhow",
+                "Cargo registry",
+            ),
+            (
+                "Error: Cannot find package '@vendor/missing' imported from /work/tests.js",
+                "@vendor/missing",
+                "node_modules",
+            ),
+            ("npm error code ENOTCACHED", "npm", "npm ci"),
+            ("sh: 1: vitest: not found", "vitest", "node_modules"),
+            (
+                "ModuleNotFoundError: No module named 'example'",
+                "example",
+                ".venv",
+            ),
+            (
+                "Error: Cannot find module 'ghp_abcdefghijklmnop'",
+                "withheld",
+                "node_modules",
+            ),
+        ] {
+            let result = json!({"passed":false,"actual":format!("{line} password=synthetic")});
+            let message = missing_dependency(&[result], &Files::new()).unwrap();
+            assert!(
+                message.contains(expected) && message.contains(remedy),
+                "{message}"
+            );
+            assert!(!message.contains("synthetic") && !message.contains("ghp_"));
         }
     }
 

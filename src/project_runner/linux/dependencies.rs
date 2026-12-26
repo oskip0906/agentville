@@ -12,10 +12,11 @@ use std::{
 };
 
 const BAD: &str = "Dependency missing, unsafe or too large. Map a dedicated installed directory without credentials, hidden files or escaping links.";
-const REGISTRY: &str = "index.crates.io-1949cf8c6b5b557f";
+pub(super) const REGISTRY: &str = "index.crates.io-1949cf8c6b5b557f";
 
 #[derive(Default)]
 pub(super) struct Mounts {
+    pub(super) rust: Option<PathBuf>,
     binds: Vec<(PathBuf, String)>,
     bins: Vec<String>,
 }
@@ -108,9 +109,13 @@ impl Snapshot {
                 let name = entry?.file_name().into_string().map_err(|_| anyhow!(BAD))?;
                 if cargo && depth == 0 {
                     let index = src.parent().is_some_and(|p| p.ends_with("index"));
+                    if index && name == "config.json" {
+                        // Never take registry routing or authentication settings from the host.
+                        continue;
+                    }
                     ensure!(
                         if index {
-                            matches!(name.as_str(), "config.json" | ".cache")
+                            name == ".cache"
                         } else {
                             name.ends_with(".crate")
                         },
@@ -197,6 +202,29 @@ impl Snapshot {
     }
 }
 
+pub(super) fn valid_source(source: &str, dest: &str) -> bool {
+    let src = Path::new(source);
+    let Some(path) = source.strip_prefix('/') else {
+        return false;
+    };
+    relative(path)
+        && path.contains('/')
+        && !matches!(
+            path.split('/').next(),
+            Some("dev" | "proc" | "sys" | "etc" | "run" | "boot" | "root" | "var")
+        )
+        && path.split('/').all(|n| {
+            safe(n)
+                || n == ".venv"
+                || (dest == "@cargo" && n == ".cargo")
+                || (matches!(dest, "@tools" | "@rustup") && n == ".rustup")
+                || (n.starts_with(".tmp")
+                    && path.starts_with("tmp/")
+                    && n == path.split('/').nth(1).unwrap())
+        })
+        && std::env::home_dir().as_deref() != Some(src)
+}
+
 pub(super) fn stage(root: &Path, deps: &str, budget: &Budget) -> Result<Mounts> {
     let mut mounts = Mounts::default();
     let mut snapshot = Snapshot::default();
@@ -213,38 +241,41 @@ pub(super) fn stage(root: &Path, deps: &str, budget: &Budget) -> Result<Mounts> 
         let source = source.trim().trim_end_matches('/');
         let dest = dest.trim();
         let src = Path::new(source);
-        let path = source.strip_prefix('/').context(BAD)?;
+        ensure!(i < 32 && valid_source(source, dest), BAD);
         ensure!(
-            i < 32
-                && relative(path)
-                && path.contains('/')
-                && !matches!(
-                    path.split('/').next(),
-                    Some("dev" | "proc" | "sys" | "etc" | "run" | "boot" | "root" | "var")
-                )
-                && path.split('/').all(|n| safe(n)
-                    || n == ".venv"
-                    || (dest == "@cargo" && n == ".cargo")
-                    || (dest == "@tools" && n == ".rustup")
-                    || (n.starts_with(".tmp")
-                        && path.starts_with("tmp/")
-                        && n == path.split('/').nth(1).unwrap()))
-                && std::env::home_dir().as_deref() != Some(src)
-                && pin(src).is_ok_and(|f| f.metadata().is_ok_and(|m| m.is_dir())),
-            BAD
+            pin(src).is_ok_and(|f| f.metadata().is_ok_and(|m| m.is_dir())),
+            "Dependency folder for {} is missing or unsafe. Restore the folder or remove its mapping and save again.",
+            destination(dest)
         );
         let out = root.join(format!("dependency{i}"));
         let mut copy = |from: &Path, to: &Path| -> Result<()> {
-            if snapshot
-                .copy(from, to, 0, dest == "@cargo", budget)
-                .is_err()
-            {
+            if let Err(error) = snapshot.copy(from, to, 0, dest == "@cargo", budget) {
                 budget.check()?;
-                anyhow::bail!(BAD);
+                if storage_full(&error) {
+                    anyhow::bail!(SPACE);
+                }
+                let help = match dest {
+                    "@cargo" => {
+                        "Check the public Cargo sparse index and cache. Run cargo fetch outside AgentVille or disable the Cargo mapping."
+                    }
+                    ".venv" | "venv" => {
+                        "Rebuild the environment with /usr/bin/python3 and install the required packages outside AgentVille."
+                    }
+                    _ => BAD,
+                };
+                anyhow::bail!("Dependency unavailable for {}. {help}", destination(dest));
             }
             Ok(())
         };
         match dest {
+            "@rustup" => {
+                ensure!(
+                    mounts.rust.is_none()
+                        && std::env::home_dir().is_some_and(|home| detect::stable(&home) == src),
+                    BAD
+                );
+                mounts.rust = Some(src.to_owned());
+            }
             "@cargo" => {
                 // Only the public sparse index and compressed crates. Cargo
                 // extracts into its own writable registry/src in scratch.
@@ -264,6 +295,12 @@ pub(super) fn stage(root: &Path, deps: &str, budget: &Budget) -> Result<Mounts> 
                     let source = registry.join(part).join(REGISTRY);
                     let target = out.with_extension(part);
                     copy(&source, &target)?;
+                    if part == "index" {
+                        fs::write(
+                            target.join("config.json"),
+                            r#"{"dl":"https://static.crates.io/crates"}"#,
+                        )?;
+                    }
                     mounts
                         .binds
                         .push((target, format!("/tmp/cargo/registry/{part}/{REGISTRY}")));
@@ -295,17 +332,15 @@ pub(super) fn stage(root: &Path, deps: &str, budget: &Budget) -> Result<Mounts> 
                         .any(|p| target.starts_with(p) || p.starts_with(&target)),
                     BAD
                 );
-                fs::create_dir_all(target.parent().unwrap()).map_err(|_| anyhow!(BAD))?;
+                fs::create_dir_all(target.parent().unwrap()).map_err(|e| stage_error(e, BAD))?;
                 if target.ends_with(".venv") || target.ends_with("venv") {
                     // Rebuild the interpreter links and config. Activation
                     // scripts and pyvenv.cfg contain absolute host paths.
-                    let python = fs::canonicalize("/usr/bin/python3").map_err(|_| anyhow!(BAD))?;
-                    let packages = Path::new("lib")
-                        .join(python.file_name().context(BAD)?)
-                        .join("site-packages");
-                    fs::create_dir(&target).map_err(|_| anyhow!(BAD))?;
+                    let packages = detect::packages().context(BAD)?;
+                    fs::create_dir(&target).map_err(|e| stage_error(e, BAD))?;
                     let installed = target.join(&packages);
-                    fs::create_dir_all(installed.parent().unwrap()).map_err(|_| anyhow!(BAD))?;
+                    fs::create_dir_all(installed.parent().unwrap())
+                        .map_err(|e| stage_error(e, BAD))?;
                     copy(&src.join(packages), &installed)?;
                     let bin = target.join("bin");
                     fs::create_dir(&bin)?;

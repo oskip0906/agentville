@@ -217,7 +217,15 @@ impl App {
             let Some(limit) = command["turnLimit"].as_u64() else {
                 return;
             };
-            let warning = limit_warning(b, limit);
+            let mut warning = limit_warning(b, limit);
+            if coding::repository(b) {
+                warning.push_str(" Only authorize a repository you trust. Checks are only as good as the tests. Exit 0 can hide skipped tests or early exits.");
+                if p["dependenciesTrusted"] == true {
+                    warning.push_str(
+                        " Using the dependency choices you trusted for this project and folder.",
+                    );
+                }
+            }
             let limits = if b["mode"] == "chatgpt" {
                 "Codex CLI 0.180.0 uses your existing ChatGPT session. One turn can involve multiple provider requests. AgentVille sets no output token cap."
             } else {
@@ -574,7 +582,7 @@ impl App {
             }
         }
         if coding::SUPPORTED && coding::selected(&f) {
-            coding::editor(ui, &mut f["coding"]);
+            coding::editor(ui, &mut f["coding"], &mut self.picker);
         }
         title(ui, "Team");
         let shared = collaboration::collaborative(&f);
