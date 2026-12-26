@@ -279,15 +279,23 @@ mod linux {
         Ok(())
     }
 
-    pub(super) fn execute(
-        files: &BTreeMap<String, String>,
-        args: &[&str],
-        cancel: &AtomicBool,
-    ) -> Result<(bool, String)> {
+    // The app can exit before bwrap arms --die-with-parent. Do not load any
+    // submission until the app acknowledges a ready byte from inside the
+    // jail. Isolated mode keeps /work off the bootstrap's import path. Exec
+    // preserves the jail and restores normal script/argv/import semantics.
+    const BOOTSTRAP: &str = r#"
+import os, sys
+os.write(1, b'\0')
+if os.read(0, 1) != b'1':
+    os._exit(125)
+os.execv('/usr/bin/python3', ['/usr/bin/python3', '-E', '-S', '-B', *sys.argv[1:]])
+"#;
+
+    pub(super) fn command(files: &BTreeMap<String, String>, args: &[&str]) -> Result<Command> {
         let mut cmd = Command::new("/usr/bin/bwrap");
         cmd.env_clear()
             .current_dir("/")
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .args([
@@ -323,16 +331,28 @@ mod linux {
             "/",
             "--",
             "/usr/bin/python3",
-            "-E",
+            "-I",
             "-S",
             "-B",
+            "-c",
+            BOOTSTRAP,
         ])
         .args(args);
         // SAFETY: prepare performs no allocation, locking or unwinding.
         unsafe {
             cmd.pre_exec(move || prepare(&inputs));
         }
-        let mut child = cmd.spawn().context("Cannot start isolated Python")?;
+        Ok(cmd)
+    }
+
+    pub(super) fn execute(
+        files: &BTreeMap<String, String>,
+        args: &[&str],
+        cancel: &AtomicBool,
+    ) -> Result<(bool, String)> {
+        let mut child = command(files, args)?
+            .spawn()
+            .context("Cannot start isolated Python")?;
         let result = collect(&mut child, cancel);
         if result.is_err() {
             // collect never returns an error after reaping. Our session
@@ -345,6 +365,7 @@ mod linux {
         }
         let (status, out, err) = result?;
         if status.success() {
+            ensure!(child.stdin.is_none(), "Sandbox exited before startup");
             Ok((
                 true,
                 String::from_utf8(out).context("Invalid UTF-8 on stdout")?,
@@ -395,6 +416,17 @@ mod linux {
                     Err(e) => return Err(e.into()),
                 }
                 eof = false;
+            }
+            if !out.is_empty()
+                && let Some(mut ack) = child.stdin.take()
+            {
+                ensure!(out == [0], "Invalid sandbox startup response");
+                out.clear();
+                ensure!(!cancel.load(Ordering::Acquire), "Sandbox cancelled");
+                ensure!(Instant::now() < deadline, "Sandbox timed out");
+                // One byte on a fresh pipe cannot fill it. Dropping the
+                // writer immediately leaves the actual script at EOF.
+                ack.write_all(b"1")?;
             }
             ensure!(
                 out.len() + err.len() <= 16 * 1024,
@@ -538,14 +570,48 @@ print('sealed')
         assert_eq!(jailed(code).unwrap(), (true, "sealed\n".into()));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    #[ignore = "requires real Bubblewrap, user namespaces and distro CPython"]
+    fn real_startup_gate() {
+        use std::io::Write;
+        let mut files = scripts("print('unexpected execution')");
+        files.insert("os.py".into(), "print('unexpected import')".into());
+        for reply in [b"".as_slice(), b"0"] {
+            let mut child = linux::command(&files, &["main.py"])
+                .unwrap()
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(reply).unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert_eq!(output.status.code(), Some(125));
+            assert_eq!(output.stdout, [0]);
+            assert!(output.stderr.is_empty());
+        }
+        assert_eq!(
+            jailed(r"import os; os.write(1, b'\0' * 16384)").unwrap(),
+            (true, "\0".repeat(16384))
+        );
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     #[test]
     #[ignore = "requires real Bubblewrap, user namespaces and distro CPython"]
     fn real_parent_exit() {
         use std::{
             fs,
             io::Read,
-            os::unix::process::ExitStatusExt,
+            os::unix::process::{CommandExt, ExitStatusExt},
             process::{Command, Stdio},
             thread,
             time::{Duration, Instant},
@@ -554,18 +620,37 @@ print('sealed')
         // Run the actual sandbox in a disposable app process. EOF on its
         // control pipe lets it exit normally with the worker still running.
         const CHILD: &str = "AGENTVILLE_TEST_SANDBOX_PARENT";
-        if std::env::var_os(CHILD).is_some() {
-            thread::spawn(|| {
-                let _ = jailed("import time; time.sleep(5)");
+        if let Ok(phase) = std::env::var(CHILD) {
+            thread::spawn(move || {
+                let body = "import time; time.sleep(5)";
+                if phase == "startup" {
+                    // Hold the actual launcher between fork and exec until
+                    // reparented. Neither bwrap process can have armed its
+                    // death signal yet. No dependence on sub-ms timing.
+                    let mut cmd = linux::command(&scripts(body), &["main.py"]).unwrap();
+                    let app = std::process::id() as libc::pid_t;
+                    // SAFETY: only async-signal-safe operations after fork.
+                    unsafe {
+                        cmd.pre_exec(move || {
+                            while libc::getppid() == app {
+                                libc::sched_yield();
+                            }
+                            Ok(())
+                        });
+                    }
+                    let _ = cmd.status();
+                } else {
+                    let _ = jailed(body);
+                }
                 std::process::exit(1); // Check ended before the parent exited.
             });
             assert_eq!(std::io::stdin().read(&mut [0]).unwrap(), 0);
             return;
         }
 
-        // Inspect only this test's descendants from the host. Wait for
-        // sleeping Python, which proves exec and jail setup have completed.
-        fn sleeping_tree(pid: u32) -> Option<Vec<u32>> {
+        // Inspect only this test's descendants from the host. For the late
+        // exit case wait for the real script, not the blocked bootstrap.
+        fn ready_tree(pid: u32, phase: &str) -> Option<Vec<u32>> {
             let mut tree = Vec::new();
             let mut current = pid;
             loop {
@@ -579,28 +664,40 @@ print('sealed')
                         .ok()
                 })?;
                 tree.push(current);
+                if phase == "startup" {
+                    return Some(tree);
+                }
                 let stat = fs::read_to_string(format!("/proc/{current}/stat")).ok()?;
-                if stat.contains("(python3) S ") {
+                if stat.contains("(python3) S ")
+                    && fs::read(format!("/proc/{current}/cmdline"))
+                        .ok()?
+                        .starts_with(b"/usr/bin/python3\0-E\0-S\0-B\0main.py\0")
+                {
                     return Some(tree);
                 }
             }
         }
 
-        for crash in [true, false] {
+        for (phase, crash) in [
+            ("startup", true),
+            ("startup", false),
+            ("running", true),
+            ("running", false),
+        ] {
             let mut app = Command::new(std::env::current_exe().unwrap())
                 .args(["--ignored", "--exact", "sandbox::tests::real_parent_exit"])
-                .env(CHILD, "1")
+                .env(CHILD, phase)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .spawn()
                 .unwrap();
             let deadline = Instant::now() + Duration::from_secs(1);
             let tree = loop {
-                if let Some(tree) = sleeping_tree(app.id()) {
+                if let Some(tree) = ready_tree(app.id(), phase) {
                     break tree;
                 }
                 assert!(app.try_wait().unwrap().is_none(), "sandbox exited early");
-                assert!(Instant::now() < deadline, "Python never reached sleep");
+                assert!(Instant::now() < deadline, "never reached {phase}");
                 thread::sleep(Duration::from_millis(5));
             };
             if crash {
@@ -623,7 +720,7 @@ print('sealed')
                     }
                     assert!(
                         Instant::now() < deadline,
-                        "surviving PID {pid}, crash={crash}"
+                        "surviving PID {pid}, phase={phase}, crash={crash}"
                     );
                     thread::sleep(Duration::from_millis(5));
                 }
