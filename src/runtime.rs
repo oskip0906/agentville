@@ -220,6 +220,86 @@ fn only_fields(item: &Value, fields: &[&str]) -> bool {
         .is_some_and(|obj| obj.keys().all(|k| fields.contains(&k.as_str())))
 }
 
+// A malformed team record may be corrected. Unknown operations, question,
+// permission and tool fields (including nested ones) are never retryable.
+pub(crate) fn team_record(record: &Value) -> bool {
+    fn data_field(key: &str, value: &Value) -> bool {
+        const FIELDS: &[&str] = &[
+            "agenda",
+            "reviewer",
+            "to",
+            "text",
+            "mail",
+            "replyTo",
+            "message",
+            "decision",
+            "goal",
+            "integrator",
+            "tasks",
+            "agent",
+            "task",
+            "artifact",
+            "edits",
+            "finish",
+            "path",
+            "before",
+            "after",
+            "result",
+            "revision",
+            "pass",
+            "complete",
+            "queries",
+            "query",
+            "start",
+        ];
+        match key {
+            "kind" => matches!(value.as_str(), Some("read" | "list" | "search")),
+            "op" => matches!(value.as_str(), Some("edit" | "write" | "delete")),
+            _ => {
+                (FIELDS.contains(&key)
+                    || key
+                        .strip_prefix("owner")
+                        .is_some_and(|n| n.parse::<u32>().is_ok()))
+                    && data(value)
+            }
+        }
+    }
+    fn data(v: &Value) -> bool {
+        match v {
+            Value::Array(items) => items.iter().all(data),
+            Value::Object(obj) => obj.iter().all(|(key, value)| data_field(key, value)),
+            _ => true,
+        }
+    }
+    if record["action"] == "blocked" {
+        return only_fields(record, &["action", "reason"])
+            && !record["reason"].is_object()
+            && !record["reason"].is_array();
+    }
+    record.as_object().is_some_and(|obj| {
+        obj.iter().all(|(key, value)| match key.as_str() {
+            "action" => matches!(
+                value.as_str(),
+                Some(
+                    "plan"
+                        | "contribute"
+                        | "reply"
+                        | "receive"
+                        | "decide"
+                        | "work"
+                        | "integrate"
+                        | "check"
+                        | "replan"
+                        | "verdict"
+                        | "inspect"
+                        | "more"
+                )
+            ),
+            _ => data_field(key, value),
+        })
+    })
+}
+
 fn parse(bytes: &[u8], model: &str) -> Result<Value> {
     let response: Value =
         serde_json::from_slice(bytes).map_err(|_| anyhow!("Invalid Codex response."))?;
@@ -245,6 +325,9 @@ fn parse(bytes: &[u8], model: &str) -> Result<Value> {
                 "request",
                 "requests",
                 "request_user_input",
+                "question",
+                "questions",
+                "approval_request",
                 "mcp_approval_request",
                 "refusal",
                 "output_text"

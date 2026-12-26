@@ -238,7 +238,7 @@ impl App {
                 format!(
                     "{} · {}\nProject · {} · revision {}\n\n\
                     Turn limit · {limit} · 30 minutes maximum · 90 seconds per turn. \
-                    {limits} Failed turns count. {warning}\n\n\
+                    {limits} Failed turns count. A blocked or invalid reply may trigger one automatic correction turn within this limit. {warning}\n\n\
                     The team works without asking for input. Turns may incur charges or use account quota. There is no dollar cap. \
                     Stop prevents further turns but cannot undo requests already sent or their charges.\n\n\
                     Codex receives the saved brief, roles, relevant memory and team outputs, including mail and artifacts. \
@@ -989,7 +989,7 @@ mod tests {
             "status":"running","chief":"Ari","summary":"Making map",
             "log":[{"agent":"Bee","text":"Sketching paths"}],
             "meeting":{"agenda":"Pick route","required":["Bee","Cal"],
-                "contributions":[{"agent":"Bee","text":"Take bridge"}]},
+                "contributions":[{"agent":"Bee","text":"Take bridge","concern":"Missing map key"}]},
             "pod":{"goal":"Draft map","integrator":"Cal",
                 "tasks":[{"agent":"Bee","task":"Draw bridge","artifact":"Blue ink"}],"result":"River crossing"},
             "mail":[{"id":"a","from":"Bee","to":"Cal","status":"answered","text":"Color?"},
@@ -1012,7 +1012,15 @@ mod tests {
                         "Color?",
                     ],
                 ),
-                ("meeting", &["Pick route", "Missing · Cal", "Take bridge"]),
+                (
+                    "meeting",
+                    &[
+                        "Pick route",
+                        "Missing · Cal",
+                        "Take bridge",
+                        "Concern · Missing map key",
+                    ],
+                ),
                 ("pod", &["Integrator · Cal", "Blue ink", "River crossing"]),
                 (
                     "workflow",

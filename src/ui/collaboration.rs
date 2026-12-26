@@ -86,6 +86,8 @@ fn receipt(m: &Value, live: bool) -> &'static str {
         "delivered" if live => "Delivered to model",
         "delivered" => "Delivered to demo",
         "answered" => "Answered",
+        "concern" => "Meeting concern recorded",
+        "skipped" => "Skipped during replanning",
         _ => "Unconfirmed",
     }
 }
@@ -152,7 +154,12 @@ fn meeting(ui: &mut Ui, run: &Value) {
     for n in notes {
         ui.separator();
         ui.strong(who(run, s(n, "agent")));
-        ui.label(s(n, "text"));
+        if let Some(text) = n["text"].as_str() {
+            ui.label(text);
+        }
+        if let Some(reason) = n["concern"].as_str() {
+            ui.colored_label(RUST, format!("Concern · {reason}"));
+        }
     }
     title(ui, "Chief’s meeting decision");
     ui.label(

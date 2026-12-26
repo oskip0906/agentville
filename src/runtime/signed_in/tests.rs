@@ -87,6 +87,13 @@ fn exchange_for(req: &Value, change: impl FnOnce(&mut Vec<Value>)) -> (Result<Va
     (result, requests)
 }
 
+pub(crate) fn fixture_record(request: &Value, record: &Value) -> Result<Value> {
+    exchange_for(request, |messages| {
+        set_answer(messages, &json!({"record":record}).to_string());
+    })
+    .0
+}
+
 fn set_answer(messages: &mut [Value], text: &str) {
     messages[9]["params"]["item"]["text"] = json!(text);
     messages[10]["params"]["item"]["text"] = json!(text);
@@ -382,15 +389,22 @@ fn each_turn_schema_only_offers_its_action_and_an_explicit_block() -> Result<()>
         let mut req = request();
         req["input"]["action"] = json!(action);
         let (result, sent) = exchange_for(&req, |messages| {
-            set_answer(messages, r#"{"record":{"action":"blocked"}}"#);
+            set_answer(
+                messages,
+                r#"{"record":{"action":"blocked","reason":"Missing evidence"}}"#,
+            );
         });
-        assert_eq!(result?["answer"], json!({"action":"blocked"}), "{action}");
+        assert_eq!(
+            result?["answer"],
+            json!({"action":"blocked","reason":"Missing evidence"}),
+            "{action}"
+        );
         assert_eq!(sent.len(), 8);
         let schema = &sent[7]["params"]["outputSchema"];
         let choices = schema["properties"]["record"]["anyOf"].as_array().unwrap();
         assert_eq!(choices.len(), 2, "{action}");
         assert_variant(&choices[0], action, fields);
-        assert_variant(&choices[1], "blocked", &["action"]);
+        assert_variant(&choices[1], "blocked", &["action", "reason"]);
     }
     Ok(())
 }
@@ -403,29 +417,47 @@ fn rejects_contribution_without_text_even_when_peer_mail_is_allowed() {
     let (result, sent) = exchange_for(&req, |messages| {
         set_answer(messages, &json!({"record":record}).to_string());
     });
-    assert_eq!(result.unwrap_err().to_string(), INVALID);
+    assert_eq!(
+        result.unwrap(),
+        json!({"rejected":"fields",
+        "usage":{"inputTokens":2048,"cachedInputTokens":1024,"outputTokens":45}})
+    );
     assert_eq!(sent.len(), 8);
     let choices = &sent[7]["params"]["outputSchema"]["properties"]["record"]["anyOf"];
     assert_eq!(choices.as_array().unwrap().len(), 3);
     assert_variant(&choices[0], "contribute", &["action", "text"]);
-    assert_variant(&choices[1], "blocked", &["action"]);
+    assert_variant(&choices[1], "blocked", &["action", "reason"]);
     assert_variant(&choices[2], "contribute", &["action", "mail", "text"]);
 }
 
 #[test]
-fn accepts_only_the_requested_action_or_blocked_without_repairs() {
+fn only_isolated_team_records_are_eligible_for_correction() {
+    for (text, issue) in [
+        (r#"{"record":{"action":"blocked"}}"#, "reason"),
+        (
+            r#"{"record":{"action":"contribute","text":"OK","artifact":"extra"}}"#,
+            "fields",
+        ),
+        (r#"{"record":{"action":"contribute"}}"#, "fields"),
+        (
+            r#"{"record":{"action":"work","artifact":"wrong action"}}"#,
+            "fields",
+        ),
+    ] {
+        let (result, sent) = exchange(|msgs| set_answer(msgs, text));
+        let envelope = result.unwrap();
+        assert_eq!(envelope["rejected"], issue);
+        assert!(envelope.get("answer").is_none());
+        assert_eq!(sent.len(), 8);
+    }
     for text in [
-        r#"{"record":{"action":"blocked"}}"#,
-        r#"{"record":{"action":"contribute","text":"OK","artifact":"extra"}}"#,
-        r#"{"record":{"action":"contribute"}}"#,
-        r#"{"record":{"action":"work","artifact":"wrong action"}}"#,
         r#"{"record":{"action":"blocked","tool":"shell"}}"#,
         r#"{"record":{"action":"blocked"}} trailing text"#,
         r#"{"record":{"action":"blocked"},"request_user_input":{}}"#,
+        r#"{"record":{"action":"contribute","mail":{"questions":[]}}}"#,
+        r#"{"record":{"action":"ask_user"}}"#,
     ] {
-        let (result, sent) = exchange(|msgs| set_answer(msgs, text));
-        assert_eq!(result.is_ok(), text == r#"{"record":{"action":"blocked"}}"#);
-        assert_eq!(sent.len(), 8);
+        assert!(exchange(|msgs| set_answer(msgs, text)).0.is_err());
     }
 }
 
@@ -839,7 +871,11 @@ fn repository_queries_and_edits_are_closed_records_only() {
         let (result, _) = exchange_for(&req, |msgs| {
             set_answer(msgs, &json!({"record":answer}).to_string())
         });
-        assert_eq!(result.is_ok(), valid, "{answer}");
+        if action == "verdict" {
+            assert_eq!(result.unwrap()["rejected"], "fields");
+        } else {
+            assert_eq!(result.is_ok(), valid, "{answer}");
+        }
     }
 }
 
@@ -887,16 +923,16 @@ fn repository_decisions_bind_each_active_owner_exactly_once() -> Result<()> {
         ] {
             let mut invalid = record.clone();
             invalid["integrator"] = bad;
-            assert_eq!(failure(&exchange(&invalid).0.unwrap_err()), INVALID_BOARD);
+            assert_eq!(exchange(&invalid).0?["rejected"], "assignment");
         }
         let mut invalid = record.clone();
         invalid["tasks"].as_object_mut().unwrap().remove("owner1");
-        assert!(exchange(&invalid).0.is_err());
+        assert_eq!(exchange(&invalid).0?["rejected"], "assignment");
         invalid["tasks"]["owner4"] = json!("Unassigned");
-        assert!(exchange(&invalid).0.is_err());
+        assert_eq!(exchange(&invalid).0?["rejected"], "assignment");
         for alternate in [
             json!({"action":"inspect","queries":[{"kind":"list","query":"","start":1}]}),
-            json!({"action":"blocked"}),
+            json!({"action":"blocked","reason":"Need more context."}),
         ] {
             assert_eq!(exchange(&alternate).0?["answer"], alternate);
         }

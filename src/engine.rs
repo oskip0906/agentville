@@ -654,9 +654,7 @@ impl Engine {
                                     if let Err(error) =
                                         collaboration::accept(&mut p, &response, self.live.as_ref())
                                     {
-                                        let reason =
-                                            collaboration::rejection(&p["workflow"], &error);
-                                        collaboration::block(&mut p, reason);
+                                        collaboration::reject(&mut p, &error);
                                     }
                                 }
                             }

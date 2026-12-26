@@ -460,33 +460,84 @@ fn peer_mail_during_work_keeps_candidates_private() -> Result<()> {
 
 #[test]
 #[ignore = "requires Linux repository sandbox"]
-fn invalid_board_reports_only_the_category_without_advancing() -> Result<()> {
-    let (_dir, mut e) = setup_repo(&PYTHON, PYTHON.command, 19)?;
-    loop {
-        let job = turn(&mut e)?;
-        let input = &request(&job)["input"];
-        let mut answer = collaboration::fixture_reply(&project(&e)["workflow"], input)?;
-        let decide = input["action"] == "decide";
-        if decide {
-            assert_eq!(
-                input["owners"],
-                json!({"owner1":input["team"][1]["id"],"owner2":input["team"][3]["id"]})
-            );
-            answer["tasks"][1]["agent"] = input["reviewer"].clone();
+fn rejected_assignment_retries_without_saving_the_board() -> Result<()> {
+    for schema_failure in [true, false] {
+        let (_dir, mut e) = setup_repo(&PYTHON, PYTHON.command, 19)?;
+        loop {
+            let job = turn(&mut e)?;
+            let input = &request(&job)["input"];
+            let mut answer = collaboration::fixture_reply(&project(&e)["workflow"], input)?;
+            if input["action"] != "decide" {
+                e.reply(job, Ok(signed_in_reply(answer)))?;
+                continue;
+            }
+            let before = project(&e);
             answer["decision"] = json!("private rejected board");
-        }
-        e.reply(job, Ok(signed_in_reply(answer)))?;
-        if decide {
+            let rejected = if schema_failure {
+                answer["integrator"] = input["reviewer"].clone();
+                answer["tasks"] = json!({"owner1":"Fix math","owner2":"Update docs"});
+                runtime::signed_in::fixture_record(request(&job), &answer)?
+            } else {
+                answer["tasks"][1]["agent"] = input["reviewer"].clone();
+                signed_in_reply(answer)
+            };
+            e.reply(job, Ok(rejected))?;
+            let p = project(&e);
+            let w = &p["workflow"];
+            assert_eq!(w["status"], "running");
+            assert_eq!(w["pod"]["tasks"], json!([]));
+            assert_eq!(w["meeting"], before["workflow"]["meeting"]);
+            assert_eq!(w["mail"], before["workflow"]["mail"]);
+            assert_eq!(p["memories"], before["memories"]);
+            assert!(!p.to_string().contains("private rejected board"));
+            let retry = turn(&mut e)?;
+            let input = &request(&retry)["input"];
+            assert_eq!(input["action"], "decide");
+            assert_eq!(input["actor"], w["chief"]);
+            assert!(s(input, "retry").contains("assign one task to each owner"));
+            let corrected = json!({"action":"decide","decision":"Split work","goal":"Fix double",
+                "integrator":input["owners"]["owner1"],"tasks":{"owner1":"Fix math","owner2":"Update docs"}});
+            let result = runtime::signed_in::fixture_record(request(&retry), &corrected);
+            e.reply(retry, result)?;
+            let after = project(&e);
+            assert_eq!(after["workflow"]["round"], 1);
+            assert_eq!(after["workflow"]["dispatched"], 7);
+            assert_eq!(rows(&after["workflow"], "usage").len(), 7);
+            assert_eq!(request(&turn(&mut e)?)["input"]["action"], "work");
             break;
         }
     }
-    let p = project(&e);
-    let w = &p["workflow"];
-    assert_eq!(w["status"], "blocked");
-    assert!(s(&w["coding"], "message").contains("assign one task to each owner"));
-    assert_eq!(w["pod"]["tasks"], json!([]));
-    assert!(!p.to_string().contains("private rejected board"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Linux repository sandbox"]
+fn stalled_owner_replans_from_base_once_and_locked_edits_are_final() -> Result<()> {
+    let (_dir, mut e) = setup_repo(&PYTHON, PYTHON.command, 30)?;
+    let job = first_owner(&mut e)?;
+    let blocked = signed_in_reply(json!({"action":"blocked","reason":"Missing module details."}));
+    e.reply(job, Ok(blocked.clone()))?;
+    let retry = turn(&mut e)?;
+    assert_eq!(request(&retry)["input"]["action"], "work");
+    e.reply(retry, Ok(blocked))?;
+    let replan = turn(&mut e)?;
+    let input = &request(&replan)["input"];
+    assert_eq!(input["action"], "replan");
+    assert_eq!(input["setback"]["action"], "work");
+    let answer = collaboration::fixture_reply(&project(&e)["workflow"], input)?;
+    e.reply(replan, Ok(signed_in_reply(answer)))?;
+    let next = turn(&mut e)?;
+    assert_eq!(request(&next)["input"]["round"], 2);
+    let forbidden = submit(
+        json!([edit(PYTHON.source, "x * 2"),
+        {"op":"write","path":PYTHON.test,"before":"","after":"attempt"}]),
+        true,
+    );
+    e.reply(next, Ok(signed_in_reply(forbidden)))?;
     assert!(e.tick(now())?.is_empty());
+    let p = e.store.get(s(&project(&e), "id"))?;
+    assert_eq!(p["workflow"]["status"], "blocked");
+    assert!(p["workflow"]["pod"]["tasks"][0]["changes"].is_null());
     Ok(())
 }
 

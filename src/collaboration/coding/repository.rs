@@ -1,6 +1,6 @@
 //! The pinned tree lives only in LiveRun. Persist sparse per-owner changes for
 //! replay at export, never the tree or the results of browsing it.
-use super::super::{LiveRun, exact, text};
+use super::super::{LiveRun, ReplyIssue, exact, text};
 use super::*;
 use crate::{coding_repo::project, project_runner};
 
@@ -269,12 +269,10 @@ pub fn submit(w: &mut Value, r: &Value, base: &Pinned) -> Result<&'static str> {
     } else {
         exact(r, &["action", "artifact", "edits", "finish"])?;
     }
-    let finish = r["finish"]
-        .as_bool()
-        .context("Missing submission status.")?;
-    let artifact = text(r, "artifact", 500)?;
-    let edits = r["edits"].as_array().context("Missing edits.")?;
-    ensure!(edits.len() <= 64, "Too many edits.");
+    let edits = r["edits"]
+        .as_array()
+        .context(ReplyIssue("Missing edits."))?;
+    ensure!(edits.len() <= 64, ReplyIssue("Too many edits."));
     let index = rows(&w["pod"], "tasks")
         .iter()
         .position(|t| t["agent"] == w["actor"])
@@ -283,16 +281,29 @@ pub fn submit(w: &mut Value, r: &Value, base: &Pinned) -> Result<&'static str> {
     let mut files = candidate(base, task)?;
     let mut changes = task["changes"].clone();
     let locks = rules(&w["brief"]["coding"], &base.files)?;
-    for edit in edits {
-        exact(edit, &["op", "path", "before", "after"])?;
-        let path = edit["path"].as_str().context("Missing path.")?;
-        let before = edit["before"].as_str().context("Missing original text.")?;
-        let after = edit["after"].as_str().context("Missing replacement.")?;
+    // A forbidden target is terminal even if another edit would fail to
+    // match, or the same record has a correctable submission error.
+    for path in edits.iter().filter_map(|edit| edit["path"].as_str()) {
         screen(path, 1024)?;
         ensure!(
             base.assets.size(path).is_none(),
             "Cannot change opaque file: {path}."
         );
+        project::check_edit(&files, path, &locks)?;
+    }
+    let finish = r["finish"]
+        .as_bool()
+        .context(ReplyIssue("Missing submission status."))?;
+    let artifact = text(r, "artifact", 500)?;
+    for edit in edits {
+        exact(edit, &["op", "path", "before", "after"])?;
+        let path = edit["path"].as_str().context(ReplyIssue("Missing path."))?;
+        let before = edit["before"]
+            .as_str()
+            .context(ReplyIssue("Missing original text."))?;
+        let after = edit["after"]
+            .as_str()
+            .context(ReplyIssue("Missing replacement."))?;
         source_fragment(before, 32768)?;
         source_fragment(after, 32768)?;
         let replacement;
@@ -300,15 +311,17 @@ pub fn submit(w: &mut Value, r: &Value, base: &Pinned) -> Result<&'static str> {
             "write" if before.is_empty() => Some(after),
             "delete" if before.is_empty() && after.is_empty() => None,
             "edit" if !before.is_empty() => {
-                let old = files.get(path).context("Missing file to edit.")?;
+                let old = files
+                    .get(path)
+                    .context(ReplyIssue("Missing file to edit."))?;
                 ensure!(
                     old.matches(before).count() == 1,
-                    "Edit must match exactly once."
+                    ReplyIssue("Edit must match exactly once.")
                 );
                 replacement = old.replacen(before, after, 1);
                 Some(replacement.as_str())
             }
-            _ => anyhow::bail!("Invalid edit."),
+            _ => anyhow::bail!(ReplyIssue("Invalid edit.")),
         };
         project::edit(&mut files, path, body, &locks)?;
         if base.files.get(path) == files.get(path) {
@@ -320,7 +333,10 @@ pub fn submit(w: &mut Value, r: &Value, base: &Pinned) -> Result<&'static str> {
         }
     }
     base.assets.validate(&files)?;
-    ensure!(files != base.files, "Expected a changed candidate.");
+    ensure!(
+        files != base.files,
+        ReplyIssue("Expected a changed candidate.")
+    );
     project::diff(&base.files, &files, &locks)?;
     let task = &mut w["pod"]["tasks"][index];
     task["changes"] = changes;
@@ -423,7 +439,7 @@ pub(in crate::collaboration) fn inspect(w: &mut Value, step: Step, r: &Value) ->
         w["reviewNotes"] = json!(text(r, "text", 500)?);
         ensure!(
             step == Step::Check && !reviewed(w),
-            "No further review page."
+            ReplyIssue("No further review page.")
         );
         w["reviewOffset"] = json!(review_page(w).1);
         w["queries"] = Value::Null;
@@ -433,11 +449,13 @@ pub(in crate::collaboration) fn inspect(w: &mut Value, step: Step, r: &Value) ->
     let queries = rows(r, "queries");
     ensure!(
         (1..=4).contains(&queries.len()),
-        "Request one to four excerpts."
+        ReplyIssue("Request one to four excerpts.")
     );
     for q in queries {
         exact(q, &["kind", "query", "start"])?;
-        let query = q["query"].as_str().context("Missing search text.")?;
+        let query = q["query"]
+            .as_str()
+            .context(ReplyIssue("Missing search text."))?;
         source_fragment(query, 1024)?;
         ensure!(
             matches!(s(q, "kind"), "read" | "list" | "search")
@@ -445,7 +463,7 @@ pub(in crate::collaboration) fn inspect(w: &mut Value, step: Step, r: &Value) ->
                 && q["start"]
                     .as_u64()
                     .is_some_and(|n| (1..=8 * 1024 * 1024).contains(&n)),
-            "Invalid repository query."
+            ReplyIssue("Invalid repository query.")
         );
     }
     w["queries"] = r["queries"].clone();
@@ -578,7 +596,10 @@ pub(in crate::collaboration) fn contract(
             compact(input);
         }
         &personal
-    } else if matches!(step, Step::Check | Step::Verdict | Step::Replan) && c["conflict"] != true {
+    } else if matches!(step, Step::Check | Step::Verdict | Step::Replan)
+        && c["conflict"] != true
+        && w["pod"]["result"] != ""
+    {
         personal = integrated(w, base)?;
         &personal
     } else {

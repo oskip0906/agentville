@@ -225,9 +225,13 @@ pub fn locked(files: &Map, locks: &str) -> Result<Vec<String>> {
         .collect())
 }
 
-pub fn edit(files: &mut Map, path: &str, body: Option<&str>, locks: &str) -> Result<()> {
+pub fn check_edit(files: &Map, path: &str, locks: &str) -> Result<()> {
     path_ok(path)?;
-    Locks::parse(locks)?.check(path, files.get(path).map(String::as_str))?;
+    Locks::parse(locks)?.check(path, files.get(path).map(String::as_str))
+}
+
+pub fn edit(files: &mut Map, path: &str, body: Option<&str>, locks: &str) -> Result<()> {
+    check_edit(files, path, locks)?;
     ensure!(
         body.is_some() || files.contains_key(path),
         "Cannot delete missing file {path}."

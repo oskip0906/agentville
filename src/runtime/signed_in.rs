@@ -16,6 +16,8 @@ use std::{
 mod protocol;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::fixture_record;
 
 pub const MODEL: &str = "gpt-6-luna";
 const PROVIDER: &str = "agentville";
