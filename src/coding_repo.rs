@@ -4,9 +4,10 @@ use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::{Read, Seek, Write},
+    io::{BufRead, BufReader, Read, Seek, Write},
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -114,12 +115,8 @@ impl Git {
         })
     }
 
-    fn run(&self, args: &[&str], input: &[u8], limit: usize) -> Result<Vec<u8>> {
+    fn command(&self, args: &[&str]) -> Result<Command> {
         ensure!(Instant::now() < self.deadline, "Git timed out.");
-        // A seekable input cannot deadlock against a full stdout pipe.
-        let mut stdin = tempfile::tempfile_in(self.scratch.path())?;
-        stdin.write_all(input)?;
-        stdin.rewind()?;
         let mut cmd = Command::new(&self.exe);
         cmd.current_dir(self.scratch.path())
             .env_clear()
@@ -150,14 +147,35 @@ impl Git {
                 "core.commitGraph=false",
             ])
             .args(args)
-            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         #[cfg(windows)]
         if let Some(system) = env::var_os("SystemRoot") {
             cmd.env("SystemRoot", system);
         }
-        let mut child = cmd.spawn().context(FAILED)?;
+        Ok(cmd)
+    }
+
+    fn wait(child: &mut Child, deadline: Instant) -> Result<ExitStatus> {
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                anyhow::bail!("Git timed out.");
+            }
+            thread::sleep(Duration::from_millis(3));
+        }
+    }
+
+    fn run(&self, args: &[&str], input: &[u8], limit: usize) -> Result<Vec<u8>> {
+        // A seekable input cannot deadlock against a full stdout pipe.
+        let mut stdin = tempfile::tempfile_in(self.scratch.path())?;
+        stdin.write_all(input)?;
+        stdin.rewind()?;
+        let mut child = self.command(args)?.stdin(stdin).spawn().context(FAILED)?;
         let stdout = child.stdout.take().context(FAILED)?;
         let reader = thread::spawn(move || {
             let mut bytes = Vec::new();
@@ -166,17 +184,7 @@ impl Git {
                 .read_to_end(&mut bytes)
                 .map(|_| bytes)
         });
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            if Instant::now() >= self.deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                anyhow::bail!("Git timed out.");
-            }
-            thread::sleep(Duration::from_millis(3));
-        };
+        let status = Self::wait(&mut child, self.deadline)?;
         let bytes = reader.join().map_err(|_| anyhow::anyhow!(FAILED))??;
         ensure!(bytes.len() <= limit, "Git output too large.");
         ensure!(
@@ -184,6 +192,46 @@ impl Git {
             FAILED
         );
         Ok(bytes)
+    }
+
+    // Committing a verify-only update to symbolic HEAD can append a bogus
+    // zero OID to its reflog (Git 2.53). Prepare locks HEAD and its referent.
+    // Keep those locks through branch creation, then abort the read-only
+    // transaction. A no-deref verify alone would leave the branch unlocked.
+    fn with_verified_head(&self, base: &str, publish: impl FnOnce() -> Result<()>) -> Result<()> {
+        let mut guard = self
+            .command(&["update-ref", "--stdin"])?
+            .stdin(Stdio::piped())
+            .spawn()
+            .context(FAILED)?;
+        let mut stdin = guard.stdin.take().context(FAILED)?;
+        let stdout = guard.stdout.take().context(FAILED)?;
+        let (tx, rx) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let mut lines = BufReader::new(stdout.take(64)).lines();
+            let mut next = || lines.next().and_then(Result::ok);
+            let ready =
+                next().as_deref() == Some("start: ok") && next().as_deref() == Some("prepare: ok");
+            let _ = tx.send(ready);
+            next().as_deref() == Some("abort: ok")
+        });
+        let result = (|| {
+            writeln!(stdin, "start\nverify HEAD {base}\nprepare")?;
+            let ready = rx.recv_timeout(self.deadline.saturating_duration_since(Instant::now()))?;
+            ensure!(ready && guard.try_wait()?.is_none(), STALE);
+            publish()
+        })();
+        // Even if publication timed out, allow Git to remove its own locks.
+        let _ = stdin.write_all(b"abort\n");
+        drop(stdin);
+        let cleanup = self
+            .deadline
+            .max(Instant::now() + Duration::from_millis(500));
+        let status = Self::wait(&mut guard, cleanup)?;
+        let aborted = reader.join().unwrap_or(false);
+        result?;
+        ensure!(status.success() && aborted, FAILED);
+        Ok(())
     }
 
     fn open(root: &str, paths: &[String]) -> Result<Self> {
@@ -424,12 +472,21 @@ pub fn apply(root: &str, base: &str, changed: &Map) -> Result<String> {
         64,
     )?;
     let branch = format!("agentville-{}", uuid::Uuid::new_v4().simple());
-    let transaction = format!(
-        "verify HEAD {base}\ncreate refs/heads/{branch} {}\n",
-        oid(&commit)?
-    );
-    git.run(&["update-ref", "--stdin"], transaction.as_bytes(), 128)
-        .context(STALE)?;
+    git.with_verified_head(base, || {
+        // An empty old OID requires that the destination does not exist.
+        git.run(
+            &[
+                "update-ref",
+                "--no-deref",
+                &format!("refs/heads/{branch}"),
+                oid(&commit)?,
+                "",
+            ],
+            &[],
+            128,
+        )?;
+        Ok(())
+    })?;
     Ok(branch)
 }
 
@@ -521,6 +578,68 @@ mod tests {
         assert_eq!(fs::read(repo.join(".git/index"))?, index);
         assert_eq!(fs::read_to_string(repo.join("one.py"))?, "unstaged");
         assert_eq!(fs::read_to_string(repo.join("other.py"))?, "untracked");
+        Ok(())
+    }
+
+    #[test]
+    fn export_preserves_head_and_reflogs_attached_and_detached() -> Result<()> {
+        for detached in [false, true] {
+            let (_dir, root, paths) = fixture()?;
+            let repo = Path::new(&root);
+            if detached {
+                local(repo, &["update-ref", "--no-deref", "HEAD", "HEAD"]);
+            }
+            let state = || {
+                [
+                    ".git/HEAD",
+                    ".git/logs/HEAD",
+                    ".git/logs/refs/heads/main",
+                    ".git/index",
+                ]
+                .map(|name| fs::read(repo.join(name)).unwrap())
+            };
+            let before = state();
+            assert_eq!(before[0].starts_with(b"ref: "), !detached);
+            assert!(!before[1].is_empty());
+            let (base, mut files) = snapshot(&root, &paths)?;
+            files.insert("one.py".into(), "print(3)".into());
+            let branch = apply(&root, &base, &files)?;
+            assert_eq!(
+                local(repo, &["rev-parse", &format!("{branch}^")]).trim(),
+                base
+            );
+            assert!(
+                before == state(),
+                "HEAD, reflogs or index changed (detached={detached})"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn verification_locks_both_refs_and_releases_on_failure() -> Result<()> {
+        let (_dir, root, paths) = fixture()?;
+        let repo = Path::new(&root);
+        let git = Git::open(&root, &paths)?;
+        let (base, _, _) = git.read(&paths)?;
+        let locks = [
+            repo.join(".git/HEAD.lock"),
+            repo.join(".git/refs/heads/main.lock"),
+        ];
+        let log = fs::read(repo.join(".git/logs/HEAD"))?;
+        let failure = git.with_verified_head(&base, || {
+            assert!(locks.iter().all(|lock| lock.is_file()));
+            anyhow::bail!("publication failed")
+        });
+        assert_eq!(failure.unwrap_err().to_string(), "publication failed");
+        assert!(locks.iter().all(|lock| !lock.exists()));
+        assert_eq!(fs::read(repo.join(".git/logs/HEAD"))?, log);
+
+        // Simulate the branch moving after the initial read but before prepare.
+        local(repo, &["commit", "--allow-empty", "-m", "advanced"]);
+        let stale = git.with_verified_head(&base, || panic!("published stale changes"));
+        assert!(stale.is_err());
+        assert!(locks.iter().all(|lock| !lock.exists()));
         Ok(())
     }
 
