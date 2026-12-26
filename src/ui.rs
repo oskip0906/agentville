@@ -1,4 +1,5 @@
 mod inspector;
+mod workflows;
 
 use crate::{
     Backend, Companion, Message,
@@ -337,6 +338,7 @@ impl App {
                         }
                     });
                 });
+                self.workflow_banner(ui, p);
             });
     }
     fn footer(&mut self, ctx: &egui::Context, p: &Value) {
@@ -477,7 +479,12 @@ impl App {
             .frame(egui::Frame::new().fill(PAPER).inner_margin(17))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
-                    .id_salt((&self.selected, &p["id"].as_str()))
+                    .id_salt((
+                        &self.selected,
+                        s(p, "id"),
+                        (self.selected == "workflow")
+                            .then(|| (p["brief"]["revision"].as_u64(), s(&p["workflow"], "id"))),
+                    ))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -569,7 +576,9 @@ mod tests {
             .unwrap();
         let ctx = egui::Context::default();
         theme(&ctx);
-        for panel in ["", "settings", "mail", "meeting", "pod", "new", "events"] {
+        for panel in [
+            "", "workflow", "settings", "mail", "meeting", "pod", "new", "events",
+        ] {
             app.selected = panel.into();
             for operations in [true, false] {
                 app.operations = operations;

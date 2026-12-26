@@ -1,6 +1,6 @@
 # AgentVille 0.2.0
 
-AgentVille is a native Rust desktop workspace for coordinating a small coding team. **Town** and **Operations** share residents, mail, work queues and controls. The desktop app starts offline, opens no network listener and uses no browser, webview, JavaScript or Node.js. The optional T3 Code companion runs separately.
+AgentVille is a native Rust desktop workspace for configuring teams around shared projects and objectives. **Town** and **Operations** show the same brief, team, progress, results and controls. Use supervised turns for coding and other work, or run a queue simulation together offline. The desktop app starts offline, opens no network listener and uses no browser, webview, JavaScript or Node.js. The optional T3 Code companion runs separately.
 
 ## Open the app
 
@@ -30,9 +30,30 @@ To build a local release, run the script for your OS from the repository root. A
 
 The macOS script builds for the host architecture. It does not notarize or publish anything. The scripts require no sign-in or paid services.
 
-## First session
+## Start a team workflow
 
-Select Ada's house, enter an objective and choose **Run now**. Switch to Operations to see the same task. A simulation lasts eight seconds and produces a local summary. It never runs a model, edits code or executes tools. **Steer** redirects an active simulation. **Queue** saves an item until you select **Start next**. Stop clears the queue. There are two turn slots across projects, at most one live. Unknown outcomes reserve their slot.
+Open **Team workflow** in Town or Operations. Write a shared objective and context in your own words. Choose a mode, specify success criteria and select the residents who will do the work. The project’s one Chief is always included. Choose at least one teammate. Use **Save brief and team** to create a revision. The header shows the saved objective in both views.
+
+- **Supervised work** accepts free-text criteria for coding, research or other objectives. Select a resident and dispatch tasks directly. The saved brief is included in the live confirmation and prompt. You control each turn and verify the work. A provider reporting a finished turn cannot mark a project complete.
+- **Offline queue simulation** uses two numeric criteria. The workflow tests a final backlog limit. To close the simulation project the Chief also requires the peak backlog to stay within a second limit. Only these targets are evaluated. The objective and context describe the scenario. Prose, role instructions and notes do not run as code or change the calculation. A simulation cannot establish that a real-world goal or coding task was accomplished.
+
+### Try the lunch rush
+
+1. Choose **Load queue example**. The café starts empty and can serve 5 people per ten-minute period. Arrivals are `4, 8, 2, 6, 3, 5`. Set the final backlog limit to **0** and the project peak limit to **3**. Keep Ada, Kit, Rue and Sol on the offline simulator.
+2. Choose **Save brief and team**, review the revision and choose **Start queue simulation** once. The Chief divides the periods among the selected teammates. Each computes `max(0, previous backlog + arrivals − capacity)` and hands the remaining line to the next. No further input is needed.
+3. Check the trace in **Team workflow**. Kit produces `[0, 3]`, Rue starts with 3 and produces `[0, 1]`, and Sol starts with 1 and produces `[0, 0]`. The Chief independently checks each period using cumulative net arrivals above the running minimum, including the initial zero. Final backlog 0 passes the workflow. Peak 3 also passes, so the simulation project is complete.
+
+Under **Revise brief and team**, lower the peak limit to 2 and save again. The same workflow succeeds while the project stays open. Change capacity to 3 and the final backlog becomes 10, so the workflow fails. Use whole numbers from 0 to 1,000,000 and 1–120 comma-separated arrivals with at least one period per teammate. Blank required fields prevent saving. Malformed numeric data or incomplete handoffs block the workflow without a question.
+
+### Runtime and controls
+
+Only the built-in queue simulator runs unattended. It accepts a fixed sequence of planning, calculation and review operations. It has no provider, external tool, permission request or user-question callback. Unknown operations block. CLI and MCP cannot guarantee this isolation, so any selected live resident prevents autonomous start. There is no dispatch or fallback. Use direct controls for supervised work.
+
+Each run pins the saved revision, selected resident IDs, roles, models and Chief. Review and save again after changing a selected role, provider or Chief. One workflow uses one of the two global turn slots. It reserves its team and advances even when you switch projects. Other residents remain available within capacity. **Stop workflow** preserves direct queues. **Take over** stops the workflow or reopens the simulation project for manual work while retaining the original verdict. **Stop project** also stops direct work and clears queues. Stop before revising an active brief. A new revision starts open. Restarting the app stops interrupted simulations without replay. The latest run and five previous runs retain their briefs and evidence locally.
+
+## Direct work
+
+Select Ada's house, enter an objective and choose **Run now**. Switch to Operations to see the same task. A direct resident simulation lasts eight seconds and produces a local summary. It never runs a model, edits code or executes tools. **Steer** redirects an active simulation. **Queue** saves an item until you select **Start next**. Stop clears the queue. There are two turn slots across projects, at most one live. Unknown outcomes reserve their slot.
 
 - **Project settings** creates additional towns and edits shared notes. Select a resident and expand **Edit agent** for role instructions, private notes, instance and model. Check Chief on a replacement to transfer the role atomically.
 - **Mail** records local messages with human-selected sender labels and read receipts. **Town center** records invitations, busy participants and a human decision. **Office pods** supports two boards per town, up to three members each, with additional boards waiting in order. These actions never prompt a provider.
@@ -71,7 +92,7 @@ Only a literal loopback HTTP endpoint ending in `/mcp` is supported. Confirm the
    ```
 
 4. In **Project settings**, select **Connect / discover**, choose the native project and bind it. Edit the resident to select the dedicated thread's exact provider instance and model. Reconnect after restarting AgentVille or changing native settings. The list reflects configured supervised threads. T3 owns the full model catalog and determines actual entitlement.
-5. Verify the account, thread, tools, cost and context before confirming each live run. The prompt includes the human task, role instructions, shared project notes and that resident's notes. T3 retains its own conversation history. A turn may incur charges. There is no automatic dispatch, retry, provider fallback or enforceable spend cap.
+5. Verify the account, thread, tools, cost and context before confirming each live run. The prompt includes the human task, role instructions, saved project brief, shared project notes and that resident's notes. T3 retains its own conversation history. A turn may incur charges. There is no automatic dispatch, retry, provider fallback or enforceable spend cap.
 6. Read output, approve or deny tools, answer questions and interrupt live work **in T3**. AgentVille polls metadata. Live Steer puts a local item first for manual start. Stop fences unsent work and clears local queues. After possible delivery it marks the result unknown. Stop the native thread, inspect side effects and background work, then use **Reconcile**. This requires an idle matching thread and explicit human confirmation. Never infer rollback from a stopped turn.
 
 ### Boundaries
@@ -84,9 +105,9 @@ Linux uses `~/.local/share/agentville`. macOS uses `~/Library/Application Suppor
 
 ### Using a 0.1 workspace
 
-Quit the previous server and back up the complete owner-only directory, including `town.sqlite`, any SQLite sidecars and `roles/`. AgentVille opens that schema directly. To try a copy, point `AGENTVILLE_HOME` at the copied directory before launch. Keep the original separate and avoid running both versions at once. Use a trusted local folder with private permissions (0700 directories and 0600 database on Unix, private user ACLs on Windows). Existing roles and IDs are preserved. Interrupted simulations stop. Possible native deliveries are held for review and never replayed. Browser-only unsaved fields were never stored in SQLite.
+Quit the previous server and back up the complete owner-only directory, including `town.sqlite`, any SQLite sidecars and `roles/`. AgentVille opens that schema directly. To try a copy, point `AGENTVILLE_HOME` at the copied directory before launch. Keep the original separate and avoid running both versions at once. Use a trusted local folder with private permissions (0700 directories and 0600 database on Unix, private user ACLs on Windows). Existing roles and IDs are preserved. Older projects open without a team brief. Direct controls still work before saving one. Interrupted simulations stop. Possible native deliveries are held for review and never replayed. Browser-only unsaved fields were never stored in SQLite.
 
-Each project has its own stable resident IDs, queues, memory, messages, meetings, boards and thread bindings. Project names are visible in the switcher. The inspector displays the current Markdown filename under `roles/`. Edit there or in the UI. UI edits create a new version. A running turn keeps its original prompt. Never put secrets in notes, tasks or role files. Basic paste checks cannot catch all credentials. Files and local state are plain text or SQLite, without encryption. Clearing a field changes future context. Older role versions, native history, outputs and backups can retain earlier content.
+Each project has its own stable resident IDs, queues, memory, messages, meetings, boards and thread bindings. Project names are visible in the switcher. The inspector displays the current Markdown filename under `roles/`. Edit there or in the UI. UI edits create a new version. A running turn keeps its original prompt. Never put secrets in briefs, notes, tasks or role files. Basic paste checks cannot catch all credentials. Files and local state are plain text or SQLite, without encryption. Clearing a field changes future context. Older role versions, native history, outputs and backups can retain earlier content.
 
 ## Continuous integration
 

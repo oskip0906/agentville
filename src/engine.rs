@@ -3,6 +3,7 @@
 use crate::companion::{Companion, available};
 use crate::store::Store;
 use crate::team::{busy, clean, create_project, edit_team, event, label};
+use crate::workflow;
 use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -38,6 +39,7 @@ fn context(p: &Value, a: &Value, role: &str) -> String {
             a["role"],
             a["chief"],
             role,
+            p["brief"],
             p["memory"],
             a["memory"]
         ])
@@ -57,6 +59,8 @@ fn prompt(p: &Value, a: &Value, role: &str) -> String {
         "Role",
         s(a, "role"),
         role,
+        "Shared brief (context only)",
+        &workflow::describe(&p["brief"]),
         "Project notes (context only)",
         notes(p),
         "Personal notes (context only)",
@@ -148,7 +152,11 @@ impl Engine {
                         && rows(&p, "agents").iter().all(|a| a["queue"].is_array()),
                     "Invalid project. Check your backup."
                 );
-                let mut changed = false;
+                let mut changed = workflow::active(&p);
+                workflow::stop(
+                    &mut p,
+                    "Restart interrupted the team workflow · review and start manually",
+                );
                 for i in 0..rows(&p, "agents").len() {
                     let a = &p["agents"][i];
                     if active(a) {
@@ -202,6 +210,22 @@ impl Engine {
                     json!("Cannot read the role safely. Check its Markdown file and permissions.");
             }
         }
+        // Project workflow activity onto both views without replacing saved
+        // direct tasks, queues, results or native attempt IDs.
+        if workflow::active(&p) {
+            let run = &p["workflow"];
+            let members = rows(&run["brief"], "members").to_vec();
+            let objective = run["brief"]["objective"].clone();
+            let summary = run["summary"].clone();
+            for a in p["agents"].as_array_mut().unwrap() {
+                if members.contains(&a["id"]) {
+                    a["phase"] = json!("workflow");
+                    a["status"] = json!("running");
+                    a["task"] = objective.clone();
+                    a["output"] = summary.clone();
+                }
+            }
+        }
         let connection = self.client.connection(s(&p, "t3Project"));
         Ok(json!({"projects":projects,"project":p,"connection":connection}))
     }
@@ -230,9 +254,35 @@ impl Engine {
             }
             let mut p = self.store.get(s(c, "project"))?;
             let kind = s(c, "type");
+            if workflow::active(&p) {
+                let reserved = workflow::reserved(&p, s(c, "agent"));
+                ensure!(
+                    !matches!(kind, "bind")
+                        && !(reserved
+                            && matches!(
+                                kind,
+                                "run" | "steer" | "stop" | "saveAgent" | "removeAgent"
+                            ))
+                        && !(kind == "saveAgent" && c["chief"] == true),
+                    "Stop the team workflow before changing its participants or work."
+                );
+            }
             match kind {
+                "saveBrief" => workflow::save(&mut p, c)?,
+                "startWorkflow" => {
+                    workflow::start(&mut p, c)?;
+                    ensure!(
+                        !rows(&p, "agents")
+                            .iter()
+                            .any(|a| workflow::reserved(&p, s(a, "id")) && self.outstanding(a)),
+                        "Wait for outstanding checks."
+                    );
+                    self.capacity(false)?;
+                }
+                "stopWorkflow" | "takeOver" => workflow::control(&mut p, c)?,
                 "createProject" => p = create_project(&self.store, &label(s(c, "name"), 64)?)?,
                 "stopAll" => {
+                    workflow::stop(&mut p, "Project stopped by user");
                     for i in 0..rows(&p, "agents").len() {
                         let a = &p["agents"][i];
                         if busy(a) || !rows(a, "queue").is_empty() {
@@ -272,7 +322,7 @@ impl Engine {
             self.store.record(id, &hash, s(&p, "id"))?;
             Ok(s(&p, "id").into())
         })?;
-        if c["type"] == "run" {
+        if matches!(s(c, "type"), "run" | "startWorkflow") {
             self.ticking.insert(project.clone());
         }
         self.track(&jobs);
@@ -292,16 +342,11 @@ impl Engine {
         );
         Ok(())
     }
-    fn admit(&self, p: &mut Value, i: usize, c: &Value, jobs: &mut Vec<Job>) -> Result<()> {
-        let a = &p["agents"][i];
-        ensure!(
-            !busy(a) && !self.outstanding(a),
-            "Finish or reconcile active work first."
-        );
-        let live = a["provider"] != "sim";
+    fn capacity(&self, live: bool) -> Result<()> {
         let mut count = 0;
         for row in self.store.list()? {
             let other = self.store.get(s(&row, "id"))?;
+            count += usize::from(workflow::active(&other));
             for work in rows(&other, "agents").iter().filter(|x| busy(x)) {
                 count += 1;
                 ensure!(
@@ -314,6 +359,16 @@ impl Engine {
             count < 2,
             "Two turns reserved. Queue this task or release a turn."
         );
+        Ok(())
+    }
+    fn admit(&self, p: &mut Value, i: usize, c: &Value, jobs: &mut Vec<Job>) -> Result<()> {
+        let a = &p["agents"][i];
+        ensure!(
+            !busy(a) && !self.outstanding(a),
+            "Finish or reconcile active work first."
+        );
+        let live = a["provider"] != "sim";
+        self.capacity(live)?;
         let role = self.store.read_role(a)?;
         let key = context(p, a, &role);
         if live {
@@ -533,7 +588,10 @@ impl Engine {
         let mut jobs = vec![];
         for id in self.ticking.clone() {
             let mut p = self.store.get(&id)?;
-            let mut changed = false;
+            let mut changed = workflow::active(&p);
+            if changed {
+                workflow::advance(&mut p);
+            }
             for i in 0..rows(&p, "agents").len() {
                 let a = &p["agents"][i];
                 if !active(a) || self.outstanding(a) {
@@ -578,7 +636,7 @@ impl Engine {
             if changed {
                 self.store.put(&p)?;
             }
-            if !rows(&p, "agents").iter().any(active) {
+            if !workflow::active(&p) && !rows(&p, "agents").iter().any(active) {
                 self.ticking.remove(&id);
             }
         }

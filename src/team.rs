@@ -77,7 +77,7 @@ fn index(p: &Value, key: &str, id: &str) -> Result<usize> {
         .position(|a| s(a, "id") == id)
         .context("Item not found in this project.")
 }
-fn members(p: &Value, c: &Value, max: usize) -> Result<Vec<String>> {
+pub(crate) fn members(p: &Value, c: &Value, max: usize) -> Result<Vec<String>> {
     let list = c
         .get("members")
         .and_then(Value::as_array)

@@ -8,6 +8,7 @@ mod team;
 mod tests;
 mod town;
 mod ui;
+mod workflow;
 
 use anyhow::{Context, Result};
 use companion::Companion;
