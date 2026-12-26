@@ -60,8 +60,13 @@ fn roster(p: &Value, c: &Value) -> Result<Vec<Value>> {
     Ok(team)
 }
 
+// Existing "codex" briefs always use the explicit API-key route.
+pub fn live(b: &Value) -> bool {
+    matches!(s(b, "mode"), "codex" | "chatgpt")
+}
+
 pub fn collaborative(b: &Value) -> bool {
-    matches!(s(b, "mode"), "codex" | "scripted")
+    live(b) || b["mode"] == "scripted"
 }
 
 fn fields(c: &Value) -> Result<Value> {

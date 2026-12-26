@@ -2,9 +2,8 @@
 //! signed-off roster even if a resident was later renamed or removed.
 use super::*;
 
-pub(crate) fn collaborative(b: &Value) -> bool {
-    matches!(s(b, "mode"), "scripted" | "codex")
-}
+pub(crate) use crate::workflow::collaborative;
+use crate::workflow::live;
 
 pub(crate) fn current(p: &Value) -> Option<&Value> {
     let r = &p["workflow"];
@@ -12,10 +11,10 @@ pub(crate) fn current(p: &Value) -> Option<&Value> {
 }
 
 pub(crate) fn runtime(b: &Value) -> &'static str {
-    if b["mode"] == "codex" {
-        "Codex"
-    } else {
-        "Offline demo"
+    match s(b, "mode") {
+        "chatgpt" => "Codex · ChatGPT sign-in",
+        "codex" => "Codex · OpenAI API key",
+        _ => "Offline demo",
     }
 }
 
@@ -57,7 +56,7 @@ pub(crate) fn at_pod(run: &Value, id: &str) -> bool {
 }
 
 pub(crate) fn progress(run: &Value) -> String {
-    let used = if run["brief"]["mode"] == "codex" {
+    let used = if live(&run["brief"]) {
         run["dispatched"].as_u64()
     } else {
         run["turn"].as_u64()
@@ -107,7 +106,7 @@ fn mail(ui: &mut Ui, run: &Value) {
             who(run, s(m, "from")),
             who(run, s(m, "to"))
         ));
-        let mut label = receipt(m, run["brief"]["mode"] == "codex").to_owned();
+        let mut label = receipt(m, live(&run["brief"])).to_owned();
         if !s(m, "replyTo").is_empty() {
             if let Some(j) = letters[..i]
                 .iter()
@@ -251,6 +250,16 @@ pub(super) fn evidence(ui: &mut Ui, run: &Value) {
             ui.label(crate::workflow::describe(b));
             small(ui, super::workflows::team(b));
             small(ui, format!("Run {}", s(run, "id")));
+            if live(b) {
+                small(ui, format!("{} · {}", runtime(b), s(run, "model")));
+            }
+            if b["mode"] == "chatgpt" {
+                small(ui, "Verified token counts include cached input. Interrupted or failed turns may have no counts.");
+                for usage in rows(run, "usage") {
+                    ui.label(format!("Turn {} · {} input ({} cached) · {} output",
+                        usage["turn"], usage["inputTokens"], usage["cachedInputTokens"], usage["outputTokens"]));
+                }
+            }
         });
     });
 }
@@ -309,7 +318,7 @@ pub(crate) fn operations(ui: &mut Ui, run: &Value, selected: &mut String) {
             "mail",
             format!(
                 "{} · {} to {}",
-                receipt(m, run["brief"]["mode"] == "codex"),
+                receipt(m, live(&run["brief"])),
                 who(run, s(m, "from")),
                 who(run, s(m, "to"))
             ),

@@ -115,8 +115,8 @@ impl Job {
             target: s(p, "t3Project").into(),
             agent: p["agents"][i].clone(),
             flight: Arc::new(Flight {
-                live: matches!(&effect, Effect::Collaborate(request) if request["mode"] == "codex"),
-                cancel: AtomicBool::default(),
+                live: matches!(&effect, Effect::Collaborate(request) if workflow::live(request)),
+                cancel: Arc::default(),
                 claimed: AtomicBool::default(),
             }),
             effect,
@@ -153,7 +153,7 @@ impl Job {
 
 #[derive(Debug)]
 struct Flight {
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
     claimed: AtomicBool,
     live: bool,
 }
@@ -339,19 +339,23 @@ impl Engine {
                             .any(|a| workflow::reserved(&p, s(a, "id")) && self.outstanding(a)),
                         "Wait for outstanding checks."
                     );
-                    let live = p["brief"]["mode"] == "codex";
+                    let live = workflow::live(&p["brief"]);
                     self.capacity(live)?;
                     if workflow::collaborative(&p["brief"]) {
                         for member in rows(&p["brief"], "team") {
                             self.role(&p, s(member, "id"))?;
                         }
                         if live {
-                            ensure!(
-                                self.configured && !self.model.is_empty(),
-                                "Configure Codex before starting."
-                            );
-                            authorized =
-                                Some(collaboration::LiveRun::authorize(&mut p, c, &self.model)?);
+                            let model = if p["brief"]["mode"] == "chatgpt" {
+                                runtime::signed_in::MODEL
+                            } else {
+                                ensure!(
+                                    self.configured && !self.model.is_empty(),
+                                    "Configure the OpenAI API key and Codex model before starting."
+                                );
+                                &self.model
+                            };
+                            authorized = Some(collaboration::LiveRun::authorize(&mut p, c, model)?);
                         } else {
                             p["workflow"]["model"] = json!("scripted");
                         }
@@ -458,7 +462,7 @@ impl Engine {
             let other = self.store.get(s(&row, "id"))?;
             if workflow::active(&other) {
                 ensure!(
-                    !live || other["workflow"]["brief"]["mode"] != "codex",
+                    !live || !workflow::live(&other["workflow"]["brief"]),
                     "One live turn at a time across all projects."
                 );
                 count += 1;
@@ -560,10 +564,14 @@ impl Engine {
                     && w["actor"] == input["actor"]
                 {
                     match result {
-                        Err(_) => collaboration::block(
-                            &mut p,
-                            "Runtime failed or timed out · no automatic retry",
-                        ),
+                        Err(error) => {
+                            let reason = if request["mode"] == "chatgpt" {
+                                runtime::signed_in::failure(&error)
+                            } else {
+                                "Runtime failed or timed out · no automatic retry"
+                            };
+                            collaboration::block(&mut p, reason);
+                        }
                         Ok(response) => {
                             if collaboration::accept(&mut p, &response, self.live.as_ref()).is_err()
                             {
@@ -773,7 +781,7 @@ impl Engine {
                         Ok(job) => {
                             // Reserve before handing the job to the runtime. Failed,
                             // cancelled and rejected requests still use a turn.
-                            if p["brief"]["mode"] == "codex" {
+                            if workflow::live(&p["brief"]) {
                                 let auth = self
                                     .live
                                     .as_mut()

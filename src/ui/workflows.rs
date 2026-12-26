@@ -3,7 +3,8 @@ use super::{
     *,
 };
 use crate::collaboration::{DEFAULT_TURNS, MAX_MODEL_TURNS, review_id};
-use crate::workflow::{active, check_team, describe};
+use crate::runtime::signed_in::MODEL as SIGNED_IN_MODEL;
+use crate::workflow::{active, check_team, describe, live};
 
 pub(super) fn team(b: &Value) -> String {
     rows(b, "team")
@@ -126,6 +127,14 @@ fn limit_warning(b: &Value, limit: u64) -> String {
     }
 }
 
+fn live_model(p: &Value) -> &str {
+    if p["brief"]["mode"] == "chatgpt" {
+        SIGNED_IN_MODEL
+    } else {
+        s(&p["collaboration"], "model")
+    }
+}
+
 fn start_command(p: &Value, dirty: bool, turns: &str) -> Result<Value, String> {
     let b = &p["brief"];
     if active(p) || b["revision"].as_u64().unwrap_or_default() == 0 || dirty {
@@ -135,20 +144,21 @@ fn start_command(p: &Value, dirty: bool, turns: &str) -> Result<Value, String> {
         json!({"type":"startWorkflow","revision":b["revision"],"previous":p["workflow"]["id"]});
     if collaboration::collaborative(b) {
         validate(p, b)?;
-        if b["mode"] == "codex" {
-            let runtime = &p["collaboration"];
-            if runtime["codex"] != true || s(runtime, "model").trim().is_empty() {
-                return Err("Codex is unavailable. Choose the offline demo or review the runtime configuration.".into());
+        if live(b) {
+            let model = live_model(p);
+            if b["mode"] == "codex"
+                && (p["collaboration"]["codex"] != true || model.trim().is_empty())
+            {
+                return Err(
+                    "Configure the OpenAI API key and Codex model or choose another runtime."
+                        .into(),
+                );
             }
-            command["confirmModel"] = runtime["model"].clone();
+            command["confirmModel"] = json!(model);
+            command["confirmProvider"] = b["mode"].clone();
             let limit = parse_limit(turns)?;
             command["turnLimit"] = json!(limit);
-            command["reviewId"] = json!(review_id(
-                p,
-                &command["previous"],
-                s(runtime, "model"),
-                limit
-            ));
+            command["reviewId"] = json!(review_id(p, &command["previous"], model, limit));
         }
     } else if b["mode"] != "queue" {
         return Err("Choose a supported workflow.".into());
@@ -180,20 +190,25 @@ impl App {
                 return;
             };
             let warning = limit_warning(b, limit);
+            let limits = if b["mode"] == "chatgpt" {
+                "Codex CLI 0.180.0 uses your existing ChatGPT session. One turn can involve multiple provider requests. AgentVille sets no output token cap."
+            } else {
+                "The OpenAI Responses API receives one request for up to 4096 output tokens per turn."
+            };
             self.confirm(
                 command,
                 &self.limit_key(p),
                 "Authorize Codex run",
                 format!(
-                    "Model · {}\nProject · {} · revision {}\n\n\
-                    Turn limit · {limit} · one request per turn · 30 minutes maximum. \
-                    Up to 90 seconds and 4096 output tokens per turn. {warning}\n\n\
+                    "{} · {}\nProject · {} · revision {}\n\n\
+                    Turn limit · {limit} · 30 minutes maximum · 90 seconds per turn. \
+                    {limits} Failed turns count. {warning}\n\n\
                     The team works without asking for input. Turns may incur charges or use account quota. There is no dollar cap. \
                     Stop prevents further turns but cannot undo requests already sent or their charges.\n\n\
                     Codex receives the saved brief, roles, relevant memory and team outputs, including mail and artifacts. \
                     All selected identities use this model for this run. Their direct providers stay unchanged.\n\n\
                     {}\n\n{}",
-                    s(&p["collaboration"], "model"),
+                    collaboration::runtime(b), live_model(p),
                     s(p,"name"),
                     b["revision"],
                     s(b,"objective"),
@@ -319,8 +334,8 @@ impl App {
             if !b.is_null() {
                 title(ui, "Saved brief");
                 if collaboration::collaborative(b) {
-                    ui.strong(if b["mode"] == "codex" {
-                        format!("Codex · {}", s(&p["collaboration"], "model"))
+                    ui.strong(if live(b) {
+                        format!("{} · {}", collaboration::runtime(b), live_model(p))
                     } else {
                         "Scripted demo · offline, no model calls".into()
                     });
@@ -334,7 +349,7 @@ impl App {
                     );
                 } else {
                     let mut form = self.limit_form(p);
-                    if b["mode"] == "codex" {
+                    if live(b) {
                         ui.horizontal(|ui| {
                             ui.label(format!("Turn limit (1–{MAX_MODEL_TURNS})"));
                             field(ui, &mut form, "turnLimit", "", 1);
@@ -361,7 +376,7 @@ impl App {
                         }
                         Ok(command) => {
                             let label = match s(b, "mode") {
-                                "codex" => "Review Codex run & cost",
+                                "codex" | "chatgpt" => "Review Codex run & cost",
                                 "scripted" => "Start offline demo",
                                 _ => "Start queue simulation",
                             };
@@ -423,7 +438,8 @@ impl App {
         if available(p) {
             options.extend([
                 ("scripted".into(), "Team demo · scripted offline".into()),
-                ("codex".into(), "Team collaboration · Codex".into()),
+                ("chatgpt".into(), "Codex · ChatGPT sign-in".into()),
+                ("codex".into(), "Codex · OpenAI API key".into()),
             ]);
         }
         choice(ui, &mut f, "mode", &options);
@@ -472,6 +488,9 @@ impl App {
         } else {
             field(ui, &mut f, "criteria", "Success criteria", 3);
             match s(&f, "mode") {
+                "chatgpt" => {
+                    ui.colored_label(RUST, format!("Uses your existing Codex CLI 0.180.0 sign-in and account quota for {SIGNED_IN_MODEL}. No API key or fallback. The session is checked only after you authorize the run."));
+                }
                 "codex" => {
                     ui.colored_label(
                         RUST,
@@ -480,7 +499,7 @@ impl App {
                     if p["collaboration"]["codex"] != true {
                         small(
                             ui,
-                            "Codex unavailable here. You can save the brief or choose the offline demo.",
+                            "Set OPENAI_API_KEY and AGENTVILLE_CODEX_MODEL before launch, or choose another runtime.",
                         );
                     }
                 }
@@ -643,7 +662,7 @@ mod tests {
         }
         assert_eq!(
             dialog.command,
-            json!({"type":"startWorkflow","revision":4,"previous":"previous","confirmModel":"mock-123","turnLimit":20,"reviewId":review_id(&p, &json!("previous"), "mock-123", 20)})
+            json!({"type":"startWorkflow","revision":4,"previous":"previous","confirmProvider":"codex","confirmModel":"mock-123","turnLimit":20,"reviewId":review_id(&p, &json!("previous"), "mock-123", 20)})
         );
         assert!(app.review_current(&dialog.command));
         let mut replaced = p.clone();
@@ -655,6 +674,39 @@ mod tests {
         p["collaboration"]["codex"] = json!(true);
         p["collaboration"]["model"] = json!(" ");
         assert!(start_command(&p, false, "20").is_err());
+    }
+
+    #[test]
+    fn signed_in_consent_is_distinct_from_api_and_requires_no_key() {
+        let mut p = project("chatgpt");
+        p["collaboration"]["codex"] = json!(false);
+        p["collaboration"]["model"] = json!("");
+        let (mut app, commands) = app_for_render(&p);
+        app.selected = "workflow".into();
+        let command = start_command(&p, false, "20").unwrap();
+        assert_eq!(command["confirmProvider"], "chatgpt");
+        assert_eq!(command["confirmModel"], "gpt-6-luna");
+        app.start_saved(&p, command.clone());
+        let dialog = app.confirmation.as_ref().unwrap();
+        for label in [
+            "ChatGPT sign-in",
+            "gpt-6-luna",
+            "multiple provider requests",
+            "no output token cap",
+            "90 seconds",
+            "Turn limit · 20",
+            "30 minutes",
+        ] {
+            assert!(dialog.body.contains(label), "{label}");
+        }
+        assert!(!dialog.body.contains("4096"));
+        assert!(app.review_current(&command));
+        p["brief"]["mode"] = json!("codex");
+        p["collaboration"]["codex"] = json!(true);
+        p["collaboration"]["model"] = json!(SIGNED_IN_MODEL);
+        app.state = Arc::new(json!({"project":p}));
+        assert!(!app.review_current(&command));
+        assert!(commands.try_recv().is_err());
     }
 
     #[test]
@@ -717,7 +769,13 @@ mod tests {
 
     #[test]
     fn only_explicit_authorization_dispatches_the_saved_run_at_minimum_window_size() {
-        let p = project("codex");
+        for mode in ["chatgpt", "codex"] {
+            authorize_at_minimum_size(mode);
+        }
+    }
+
+    fn authorize_at_minimum_size(mode: &str) {
+        let p = project(mode);
         let (mut app, commands) = app_for_render(&p);
         app.selected = "workflow".into();
         let ctx = egui::Context::default();
@@ -791,7 +849,8 @@ mod tests {
         };
         assert_eq!(cmd["type"], "startWorkflow");
         assert_eq!(cmd["confirmed"], true);
-        assert_eq!(cmd["confirmModel"], "mock-123");
+        assert_eq!(cmd["confirmModel"], live_model(&p));
+        assert_eq!(cmd["confirmProvider"], mode);
         assert_eq!(cmd["turnLimit"], 17);
         assert_eq!(cmd["previous"], "previous");
         assert_eq!(cmd["revision"], 4);
