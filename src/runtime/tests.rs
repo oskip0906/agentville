@@ -147,7 +147,7 @@ fn wire_is_a_single_stateless_text_request() {
     assert_eq!(
         body,
         json!({
-            "model":MODEL, "input":req["input"].to_string(),
+            "model":MODEL, "input":format!("Input JSON:\n{}", req["input"]),
             "instructions":"Summarize.\nReturn exactly one JSON object. Do not ask questions or request tools.",
             "text":{"format":{"type":"json_object"}}, "tools":[], "tool_choice":"none",
             "store":false, "max_output_tokens":4096
@@ -254,8 +254,49 @@ fn never_salvage_text_from_untrusted_or_partial_output() {
 }
 
 #[test]
-fn mixed_output_on_the_wire_is_rejected() {
+fn plain_brief_sets_json_mode_in_user_text_and_accepts_empty_reasoning() {
+    let mut req = request();
+    req["input"] = json!({"brief":"Summarize the plan."});
+    let mut r = response();
+    r["output"][0]["content"] = json!([]);
+    let (result, body) = mock(&req, "200 OK", r.to_string(), false);
+    assert_eq!(result.unwrap(), json!({"ok":true}));
+    assert_eq!(
+        body["input"],
+        "Input JSON:\n{\"brief\":\"Summarize the plan.\"}"
+    );
+    assert!(body["instructions"].as_str().unwrap().contains("JSON"));
+}
+
+#[test]
+fn refusals_and_mixed_output_on_the_wire_are_rejected() {
+    let reject = |r: Value| assert!(mock(&request(), "200 OK", r.to_string(), false).0.is_err());
     let mut r = response();
     r["output"][0] = json!({"type":"mcp_approval_request","name":"test"});
-    assert!(mock(&request(), "200 OK", r.to_string(), false).0.is_err());
+    reject(r);
+    for content in [
+        json!([{"type":"reasoning_text","text":"unexpected"}]),
+        json!({}),
+        json!(""),
+    ] {
+        let mut r = response();
+        r["output"][0]["content"] = content;
+        reject(r);
+    }
+    let refusal = json!({"type":"refusal","refusal":"Declined."});
+    let mut r = response();
+    r["output"][1]["content"] = json!([refusal]);
+    reject(r);
+    for extra in [
+        refusal,
+        json!({"type":"output_text","text":"{"}),
+        json!({"type":"request_user_input"}),
+    ] {
+        let mut r = response();
+        r["output"][1]["content"]
+            .as_array_mut()
+            .unwrap()
+            .push(extra);
+        reject(r);
+    }
 }

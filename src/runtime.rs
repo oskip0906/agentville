@@ -113,12 +113,13 @@ fn run(
             ensure!(request.get("script").is_none(), "Unexpected script.");
             let codex = config()?;
             ensure!(model == codex.model, "Configured model mismatch.");
-            // Input stays a single user string. Never forward caller-supplied API options.
+            // Keep JSON explicit in the user message even when the brief never mentions it.
+            // Input stays a single string. Never forward caller-supplied API options.
             let body = bounded_json(
                 &json!({
                     "model": model,
                     "instructions": format!("{instructions}\nReturn exactly one JSON object. Do not ask questions or request tools."),
-                    "input": request["input"].to_string(),
+                    "input": format!("Input JSON:\n{}", request["input"]),
                     "text": {"format": {"type": "json_object"}},
                     "tools": [], "tool_choice": "none", "store": false,
                     "max_output_tokens": 4096,
@@ -269,7 +270,8 @@ fn parse(bytes: &[u8], model: &str) -> Result<Value> {
                 )
                 && item.get("status").is_none_or(|s| s == "completed")
                 && item["summary"].as_array().is_some_and(Vec::is_empty)
-                && item["content"].is_null(),
+                && (item["content"].is_null()
+                    || item["content"].as_array().is_some_and(Vec::is_empty)),
             "Unexpected Codex output item."
         );
     }
