@@ -20,6 +20,8 @@ fn schema(input: &Value) -> Result<Value> {
         "receive" => json!({"message":text}),
         "decide" | "replan" => json!({"decision":text,"goal":text,"integrator":text,
             "tasks":{"type":"array","items":record(json!({"agent":text,"task":text}))}}),
+        "work" if input["repository"] == true => json!({"artifact":text,"finish":boolean,
+            "edits":{"type":"array","items":record(json!({"op":{"type":"string","enum":["write","edit","delete"]},"path":text,"before":text,"after":text}))}}),
         "work" => json!({"artifact":text}),
         "integrate" => json!({"result":text}),
         "check" => json!({"revision":revision,"pass":boolean,"text":text}),
@@ -31,6 +33,15 @@ fn schema(input: &Value) -> Result<Value> {
         record(fields.clone()),
         record(json!({"action":{"type":"string","enum":["blocked"]}})),
     ];
+    if input["repository"] == true {
+        variants.push(record(json!({"action":{"type":"string","enum":["inspect"]},
+            "queries":{"type":"array","items":record(json!({"kind":{"type":"string","enum":["list","search","read"]},"query":text,"start":revision}))}})));
+        if action == "check" && input["moreDiff"] == true {
+            variants.push(record(
+                json!({"action":{"type":"string","enum":["more"]},"text":text}),
+            ));
+        }
+    }
     if input["canSend"] == true && matches!(action, "contribute" | "work") {
         fields["mail"] = record(json!({"to":text,"text":text}));
         variants.push(record(fields));

@@ -597,21 +597,22 @@ impl Engine {
                 if workflow::active(&p) && w["id"] == run {
                     match &j.effect {
                         Effect::Verify(check) => {
-                            if result
-                                .and_then(|v| {
-                                    ensure!(
-                                        j.flight.verification.get()
-                                            == Some(&digest(&v.to_string())),
-                                        "Unverified results."
-                                    );
-                                    check.accept(&mut p, self.live.as_ref(), v)
-                                })
-                                .is_err()
-                            {
-                                collaboration::block(
-                                    &mut p,
-                                    "Sandbox verification failed or expired · project open",
+                            if let Err(error) = result.and_then(|v| {
+                                ensure!(
+                                    j.flight.verification.get() == Some(&digest(&v.to_string())),
+                                    "Unverified results."
                                 );
+                                check.accept(&mut p, self.live.as_ref(), v)
+                            }) {
+                                let reason = error.to_string();
+                                let message = if coding::repository::enabled(&p["workflow"])
+                                    && crate::memory::check_credentials(&reason).is_ok()
+                                {
+                                    &reason
+                                } else {
+                                    "Sandbox verification failed or expired · project open"
+                                };
+                                collaboration::block(&mut p, message);
                             }
                         }
                         Effect::Collaborate(request)

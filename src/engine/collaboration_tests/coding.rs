@@ -371,3 +371,5 @@ fn integrated_copy_is_checked_again_even_when_candidates_passed() -> Result<()> 
     assert_eq!(w["coding"]["canApply"], false);
     Ok(())
 }
+
+mod repository;

@@ -1,5 +1,6 @@
-//! Coding briefs pin two Git blobs. Residents supply text only. The coordinator
+//! Coding briefs pin a Git snapshot. Residents supply text only. The coordinator
 //! owns the file mapping, isolated checks, integration and local branch action.
+pub mod repository;
 use super::{Step, check_turn, record};
 use crate::{
     coding_repo,
@@ -17,7 +18,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-type Files = BTreeMap<String, String>;
+pub(super) type Files = BTreeMap<String, String>;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Check {
@@ -65,6 +66,9 @@ fn checks(spec: &Value) -> Result<Vec<Check>> {
 }
 
 pub fn snapshot(brief: &Value) -> Result<Value> {
+    if brief["coding"]["kind"] == "repository" {
+        return Ok(repository::snapshot(brief)?.0);
+    }
     ensure!(
         cfg!(target_os = "linux") && sandbox::available(),
         "Coding requires Linux and a working bubblewrap sandbox."
@@ -96,6 +100,15 @@ pub fn snapshot(brief: &Value) -> Result<Value> {
 }
 
 pub fn initialize(w: &mut Value) -> Result<()> {
+    if repository::enabled(w) {
+        // LiveRun revalidates and retains this snapshot after consent.
+        ensure!(
+            w["brief"]["mode"] == "chatgpt",
+            "Invalid repository runtime."
+        );
+        w["coding"] = json!({"kind":"repository","message":"","diff":"","results":[],"branch":"","discarded":false});
+        return Ok(());
+    }
     let b = &w["brief"];
     ensure!(
         snapshot(b)? == b["coding"],
@@ -205,6 +218,7 @@ pub struct Verification {
     original: Files,
     files: Files,
     checks: Vec<Check>,
+    deps: Option<String>,
 }
 
 impl Verification {
@@ -215,15 +229,46 @@ impl Verification {
             return Ok(None);
         }
         let tasks = rows(&w["pod"], "tasks");
-        let owner = tasks
-            .iter()
-            .position(|t| t["artifact"] != "" && t["results"].is_null());
+        let repository = repository::enabled(w);
+        if repository && w["coding"]["conflict"] == true {
+            return Ok(None);
+        }
+        let owner = tasks.iter().position(|t| {
+            (t["artifact"] != "" || repository && t["changes"].is_object())
+                && t["results"].is_null()
+        });
         if owner.is_none()
             && (w["pod"]["result"] == "" || !rows(&w["coding"], "results").is_empty())
         {
             return Ok(None);
         }
         check_turn(p, live, false)?;
+        if repository {
+            let base = repository::original(live)?;
+            let files = match owner {
+                Some(i) => repository::candidate(base, &tasks[i])?,
+                None => repository::integrated(w, base)?,
+            };
+            let checks = s(spec, "checks")
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(|cmd| Check {
+                    command: cmd.into(),
+                    file: String::new(),
+                    expected: String::new(),
+                })
+                .collect();
+            return Ok(Some(Self {
+                run: s(w, "id").into(),
+                turn: w["turn"].clone(),
+                owner,
+                original: Files::new(),
+                files,
+                checks,
+                deps: Some(s(spec, "deps").into()),
+            }));
+        }
         let mut checks = checks(spec)?;
         let original: Files = serde_json::from_value(spec["original"].clone())?;
         let files = if let Some(i) = owner {
@@ -243,6 +288,7 @@ impl Verification {
             original,
             files,
             checks,
+            deps: None,
         }))
     }
 
@@ -250,12 +296,22 @@ impl Verification {
         let mut results = vec![];
         for check in &self.checks {
             ensure!(!cancel.load(Ordering::Acquire), "Stopped.");
+            if let Some(deps) = &self.deps {
+                let (exit, actual) =
+                    crate::project_runner::run(&self.files, &check.command, deps, cancel)
+                        .map_err(|e| anyhow::anyhow!("{} · {e}", check.command))?;
+                let actual = repository::diagnostic(&actual)?;
+                results.push(
+                    json!({"command":check.command,"actual":actual,"exit":exit,"passed":exit==0}),
+                );
+                continue;
+            }
             let (ok, actual) = sandbox::run(&self.files, &check.command, cancel)?;
             screen(&actual, 16 * 1024)?;
             let passed = ok && actual.strip_suffix('\n').unwrap_or(&actual) == check.expected;
             results.push(json!({"command":check.command,"expected":check.expected,"actual":actual,"passed":passed}));
         }
-        let diff = if self.owner.is_none() && self.files != self.original {
+        let diff = if self.deps.is_none() && self.owner.is_none() && self.files != self.original {
             coding_repo::diff(&self.original, &self.files)?
         } else {
             String::new()
@@ -280,7 +336,13 @@ impl Verification {
                     .iter()
                     .zip(&self.checks)
                     .all(|(r, c)| r["command"] == c.command
-                        && r["expected"] == c.expected
+                        && (if self.deps.is_some() {
+                            r["exit"]
+                                .as_i64()
+                                .is_some_and(|code| r["passed"] == (code == 0))
+                        } else {
+                            r["expected"] == c.expected
+                        })
                         && r["passed"].is_boolean()
                         && r["actual"].is_string()),
             "Incomplete verification."
@@ -289,28 +351,46 @@ impl Verification {
         let (actor, label) = if let Some(i) = self.owner {
             let task = &mut w["pod"]["tasks"][i];
             task["results"] = result["results"].clone();
-            (s(task, "agent").to_owned(), s(task, "file").to_owned())
+            (
+                s(task, "agent").to_owned(),
+                if self.deps.is_some() {
+                    "Owner candidate".into()
+                } else {
+                    s(task, "file").to_owned()
+                },
+            )
         } else {
             w["coding"]["results"] = result["results"].clone();
-            w["coding"]["diff"] = result["diff"].clone();
+            if self.deps.is_none() {
+                w["coding"]["diff"] = result["diff"].clone();
+            }
             (
                 s(&w["pod"], "integrator").to_owned(),
                 "Integrated files".to_owned(),
             )
         };
         let count = results.iter().filter(|r| r["passed"] == true).count();
-        record(
-            p,
-            &actor,
-            &format!(
-                "{label} · {count} of {} sandbox checks passed",
-                results.len()
-            ),
-        )
+        let message = format!(
+            "{label} · {count} of {} sandbox checks passed",
+            results.len()
+        );
+        if self.deps.is_some() {
+            if self.owner.is_none()
+                && let Some(issue) = repository::missing_dependency(results)
+            {
+                super::block(p, &issue);
+                return Ok(());
+            }
+            w["coding"]["message"] = json!(message);
+        }
+        record(p, &actor, &message)
     }
 }
 
 pub(super) fn passed(w: &Value) -> bool {
+    if repository::enabled(w) {
+        return repository::passed(w);
+    }
     let results = rows(&w["coding"], "results");
     !s(&w["coding"], "diff").is_empty()
         && !results.is_empty()
@@ -327,7 +407,9 @@ pub fn pending_result(w: &Value) -> bool {
         && c["branch"] == ""
         && w["status"] != "running"
         && (!w["previousReview"].is_null()
-            || rows(&w["pod"], "tasks").iter().any(|t| t["artifact"] != ""))
+            || rows(&w["pod"], "tasks")
+                .iter()
+                .any(|t| t["artifact"] != "" || t["changes"].is_object()))
 }
 
 fn token(w: &Value) -> String {
@@ -361,9 +443,11 @@ pub fn project_controls(p: &mut Value) {
     c["canApply"] = json!(apply);
     c["canDiscard"] = json!(discard);
     c["token"] = json!(token);
+    repository::hide_changes(&mut p["workflow"]);
 }
 
 pub struct Export {
+    locks: Option<String>,
     root: String,
     base: String,
     files: Files,
@@ -371,7 +455,11 @@ pub struct Export {
 
 impl Export {
     pub fn execute(self, p: &mut Value) -> Result<()> {
-        let branch = coding_repo::apply(&self.root, &self.base, &self.files)?;
+        let branch = if let Some(locks) = self.locks {
+            coding_repo::project::apply(&self.root, &self.base, &self.files, &locks)?
+        } else {
+            coding_repo::apply(&self.root, &self.base, &self.files)?
+        };
         let message = "Coding result saved to a new local branch";
         p["workflow"]["coding"]["branch"] = json!(branch);
         p["workflow"]["summary"] = json!(message);
@@ -393,12 +481,27 @@ pub fn control(p: &mut Value, command: &Value) -> Result<Option<Export>> {
         );
         workflow::check_team(p)?;
         let spec = &w["brief"]["coding"];
-        let files = integrated(w)?;
-        ensure!(
-            snapshot(&w["brief"])? == *spec,
-            "Repository changed. Save a new brief."
-        );
+        let repository = repository::enabled(w);
+        let mut locks = None;
+        let files = if repository {
+            let base = repository::pinned(&w["brief"])?;
+            let rules = repository::rules(spec, &base)?;
+            let files = repository::integrated(w, &base)?;
+            ensure!(
+                coding_repo::project::diff(&base, &files, &rules)? == w["coding"]["diff"],
+                "Reviewed changes differ."
+            );
+            locks = Some(rules);
+            files
+        } else {
+            ensure!(
+                snapshot(&w["brief"])? == *spec,
+                "Repository changed. Save a new brief."
+            );
+            integrated(w)?
+        };
         let export = Export {
+            locks,
             root: s(spec, "root").into(),
             base: s(spec, "base").into(),
             files,
@@ -412,6 +515,10 @@ pub fn control(p: &mut Value, command: &Value) -> Result<Option<Export>> {
     } else {
         let w = &mut p["workflow"];
         w["coding"] = json!({"diff":"","results":[],"branch":"","discarded":true});
+        if repository::enabled(w) {
+            w["coding"]["kind"] = json!("repository");
+            w["coding"]["message"] = json!("Coding result discarded");
+        }
         w["previousReview"] = Value::Null;
         w["pod"]["tasks"] = json!([]);
         w["pod"]["result"] = json!("");

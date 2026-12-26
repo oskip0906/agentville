@@ -797,3 +797,48 @@ fn encrypted_metadata_cannot_replace_plaintext_or_introduce_an_action() {
     });
     assert!(result.is_err());
 }
+
+#[test]
+fn repository_queries_and_edits_are_closed_records_only() {
+    for (action, answer, valid) in [
+        (
+            "plan",
+            json!({"action":"inspect","queries":[{"kind":"list","query":"","start":1}]}),
+            true,
+        ),
+        (
+            "work",
+            json!({"action":"work","finish":true,"artifact":"Fixed.","edits":[{"op":"edit","path":"src/lib.rs","before":"1","after":"2"}]}),
+            true,
+        ),
+        (
+            "work",
+            json!({"action":"work","finish":true,"artifact":"Fixed.","edits":[],"mail":{"to":"peer","text":"Check usage."}}),
+            true,
+        ),
+        (
+            "work",
+            json!({"action":"inspect","queries":[{"kind":"shell","query":"run","start":1}]}),
+            false,
+        ),
+        (
+            "work",
+            json!({"action":"work","finish":true,"artifact":"Fixed.","edits":[],"tool":"run"}),
+            false,
+        ),
+        (
+            "plan",
+            json!({"action":"inspect","queries":[],"request_user_input":true}),
+            false,
+        ),
+        ("check", json!({"action":"more","text":"Sound."}), true),
+        ("verdict", json!({"action":"more","text":"Sound."}), false),
+    ] {
+        let mut req = request();
+        req["input"] = json!({"action":action,"repository":true,"canSend":true,"moreDiff":true});
+        let (result, _) = exchange_for(&req, |msgs| {
+            set_answer(msgs, &json!({"record":answer}).to_string())
+        });
+        assert_eq!(result.is_ok(), valid, "{answer}");
+    }
+}
