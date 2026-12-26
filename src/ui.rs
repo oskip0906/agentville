@@ -1,3 +1,4 @@
+pub(crate) mod collaboration;
 mod inspector;
 mod workflows;
 
@@ -172,7 +173,7 @@ pub struct App {
     state: Arc<Value>,
     selected: String,
     operations: bool,
-    paused: bool,
+    motion: town::Motion,
     search: String,
     filter: usize,
     drafts: Drafts,
@@ -191,7 +192,7 @@ impl App {
             state: Arc::new(Value::Null),
             selected: String::new(),
             operations: false,
-            paused: false,
+            motion: town::Motion::default(),
             search: String::new(),
             filter: 0,
             drafts: Drafts::default(),
@@ -315,14 +316,14 @@ impl App {
                             self.confirm(json!({"type":"stopAll"}), "", "Stop project", body);
                         }
                         if ui
-                            .button(if self.paused {
+                            .button(if self.motion.paused {
                                 "Resume motion"
                             } else {
                                 "Pause motion"
                             })
                             .clicked()
                         {
-                            self.paused = !self.paused;
+                            self.motion.paused = !self.motion.paused;
                         }
                         if ui.available_width() > 105. {
                             small(
@@ -332,7 +333,7 @@ impl App {
                                 } else if state["connection"]["online"] == true {
                                     "T3 discovered"
                                 } else {
-                                    "Offline simulator"
+                                    "T3 offline"
                                 },
                             );
                         }
@@ -364,9 +365,19 @@ impl App {
                             self.notice = None;
                         }
                     } else {
+                        let activity = if let Some(run) =
+                            collaboration::current(p).filter(|r| r["status"] == "running")
+                        {
+                            rows(run, "log")
+                                .last()
+                                .map(|e| s(e, "text"))
+                                .unwrap_or_else(|| s(run, "summary"))
+                        } else {
+                            s(&p["events"][0], "text")
+                        };
                         ui.add(
                             egui::Label::new(
-                                RichText::new(s(&p["events"][0], "text")).color(MUTED),
+                                RichText::new(activity.replace(['\n', '\r'], " ")).color(MUTED),
                             )
                             .truncate(),
                         );
@@ -407,11 +418,17 @@ impl App {
                 .iter()
                 .filter(|m| m["decision"] == "")
                 .count();
-            for (key, label) in [
-                ("mail", format!("Mailroom  ·  {unread} unread")),
-                ("meeting", format!("Town center  ·  {open} open")),
-                ("pod", format!("Office pods  ·  {}", rows(p, "pods").len())),
-            ] {
+            let labels = if let Some(run) = collaboration::current(p) {
+                small(ui, collaboration::runtime(&run["brief"]));
+                collaboration::navigation(run)
+            } else {
+                [
+                    ("mail", format!("Mailroom  ·  {unread} unread")),
+                    ("meeting", format!("Town center  ·  {open} open")),
+                    ("pod", format!("Office pods  ·  {}", rows(p, "pods").len())),
+                ]
+            };
+            for (key, label) in labels {
                 if ui.selectable_label(self.selected == key, label).clicked() {
                     self.selected = key.into();
                 }
@@ -423,7 +440,7 @@ impl App {
             p,
             &mut self.selected,
             self.operations,
-            self.paused,
+            &mut self.motion,
             &self.search,
             self.filter,
         );
@@ -432,6 +449,15 @@ impl App {
         let Some(dialog) = &self.confirmation else {
             return;
         };
+        if !self.review_current(&dialog.command) {
+            self.confirmation = None;
+            self.notice = Some((
+                "Run settings changed. Review the saved brief again.".into(),
+                Instant::now(),
+                true,
+            ));
+            return;
+        }
         let mut ok = false;
         let mut cancel = false;
         let response = egui::Modal::new(egui::Id::new("confirm")).show(ctx, |ui| {
@@ -482,14 +508,14 @@ impl App {
                     .id_salt((
                         &self.selected,
                         s(p, "id"),
-                        (self.selected == "workflow")
+                        (self.selected == "workflow" || collaboration::current(p).is_some())
                             .then(|| (p["brief"]["revision"].as_u64(), s(&p["workflow"], "id"))),
                     ))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.push_id(self.key("panel"), |ui| {
-                            self.inspect(ui, p, &state["connection"])
+                            self.project_panel(ui, p, &state["connection"])
                         });
                     });
             });

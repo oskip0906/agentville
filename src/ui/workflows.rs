@@ -4,7 +4,7 @@ use super::{
 };
 use crate::workflow::{active, check_team, describe};
 
-fn team(b: &Value) -> String {
+pub(super) fn team(b: &Value) -> String {
     rows(b, "team")
         .iter()
         .map(|a| {
@@ -21,6 +21,10 @@ fn team(b: &Value) -> String {
 
 fn evidence(ui: &mut Ui, run: &Value) {
     let b = &run["brief"];
+    if collaboration::collaborative(b) {
+        collaboration::evidence(ui, run);
+        return;
+    }
     title(ui, &format!("Queue workflow · {}", s(run, "status")));
     ui.label(s(run, "summary"));
     if !s(run, "decision").is_empty() {
@@ -59,7 +63,109 @@ fn evidence(ui: &mut Ui, run: &Value) {
     });
 }
 
+fn available(p: &Value) -> bool {
+    p["collaboration"]["available"] == true
+}
+
+fn validate(p: &Value, f: &Value) -> Result<(), String> {
+    if !available(p) {
+        return Err("Collaboration is unavailable in this workspace.".into());
+    }
+    let mut chief = 0;
+    let mut residents = 0;
+    for id in rows(f, "members") {
+        let Some(a) = rows(p, "agents").iter().find(|a| a["id"] == *id) else {
+            return Err("Team changed. Review and save again.".into());
+        };
+        if a["provider"] != "sim"
+            || a["model"] != "local"
+            || !(a["transport"].is_null() || a["transport"] == "sim")
+            || !s(a, "threadId").is_empty()
+        {
+            return Err(format!(
+                "{} needs a local simulator identity. Deselect them or change their provider. T3 requires supervised work.",
+                s(a, "name")
+            ));
+        }
+        if a["chief"] == true {
+            chief += 1;
+        } else {
+            residents += 1;
+        }
+    }
+    if chief != 1 || residents < 2 {
+        return Err("Choose one local Chief and at least two other local residents.".into());
+    }
+    if ["objective", "context", "criteria"]
+        .iter()
+        .any(|k| s(f, k).trim().is_empty())
+    {
+        return Err("Complete the objective, context and success criteria.".into());
+    }
+    Ok(())
+}
+
+fn start_command(p: &Value, dirty: bool) -> Result<Value, String> {
+    let b = &p["brief"];
+    if active(p) || b["revision"].as_u64().unwrap_or_default() == 0 || dirty {
+        return Err("Save or discard changes before starting.".into());
+    }
+    let mut command =
+        json!({"type":"startWorkflow","revision":b["revision"],"previous":p["workflow"]["id"]});
+    if collaboration::collaborative(b) {
+        validate(p, b)?;
+        if b["mode"] == "codex" {
+            let runtime = &p["collaboration"];
+            if runtime["codex"] != true || s(runtime, "model").trim().is_empty() {
+                return Err("Codex is unavailable. Choose the offline demo or review the runtime configuration.".into());
+            }
+            command["confirmModel"] = runtime["model"].clone();
+        }
+    } else if b["mode"] != "queue" {
+        return Err("Choose a supported workflow.".into());
+    }
+    check_team(p).map_err(|error| error.to_string())?;
+    Ok(command)
+}
+
 impl App {
+    fn start_saved(&mut self, p: &Value, command: Value) {
+        if command["confirmModel"].is_string() {
+            let b = &p["brief"];
+            self.confirm(
+                command,
+                "",
+                "Authorize Codex run",
+                format!(
+                    "Model · {}\nProject · {} · revision {}\n\n\
+                    Up to 48 requests over 30 minutes, with at most 4096 output tokens per turn. \
+                    Requests may incur charges or use account quota. There is no dollar cap.\n\n\
+                    The Chief runs through review without asking for input. \
+                    Stopping prevents further turns but cannot undo requests already sent.\n\n\
+                    Codex receives the saved brief, roles, relevant memory and team outputs, including mail and artifacts. \
+                    All selected identities use this model for this run. Their direct providers stay unchanged.\n\n\
+                    {}\n\n{}",
+                    s(&p["collaboration"], "model"),
+                    s(p,"name"),
+                    b["revision"],
+                    s(b,"objective"),
+                    team(b)
+                ),
+            );
+        } else {
+            self.send(command, "");
+        }
+    }
+
+    pub(super) fn review_current(&self, command: &Value) -> bool {
+        command["type"] != "startWorkflow"
+            || start_command(
+                &self.state["project"],
+                self.drafts.edits.contains_key(&self.key("brief")),
+            )
+            .is_ok_and(|current| current == *command)
+    }
+
     pub(super) fn workflow_banner(&mut self, ui: &mut Ui, p: &Value) {
         let b = &p["brief"];
         let run = &p["workflow"];
@@ -79,6 +185,21 @@ impl App {
                 "Ready for review".into()
             } else if run["override"] == true {
                 "Manual · open".into()
+            } else if collaboration::collaborative(b) {
+                let state = if active(p) {
+                    collaboration::turn(run)
+                } else {
+                    format!(
+                        "{} · project {}",
+                        s(run, "status"),
+                        if run["projectComplete"] == true {
+                            "complete"
+                        } else {
+                            "open"
+                        }
+                    )
+                };
+                format!("{} · {state}", collaboration::runtime(b))
             } else if active(p) {
                 format!(
                     "{} · {}/{}",
@@ -97,7 +218,14 @@ impl App {
                     }
                 )
             };
-            small(ui, format!("r{} · {status}", b["revision"]));
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("r{} · {status}", b["revision"]))
+                        .size(13.)
+                        .color(TEAL),
+                )
+                .truncate(),
+            );
             ui.add(
                 egui::Label::new(
                     RichText::new(s(b, "objective").replace(['\n', '\r'], " ")).strong(),
@@ -140,6 +268,13 @@ impl App {
         if !active(p) {
             if !b.is_null() {
                 title(ui, "Saved brief");
+                if collaboration::collaborative(b) {
+                    ui.strong(if b["mode"] == "codex" {
+                        format!("Codex · {}", s(&p["collaboration"], "model"))
+                    } else {
+                        "Scripted demo · offline, no model calls".into()
+                    });
+                }
                 ui.label(describe(b));
                 small(ui, team(b));
                 if b["mode"] == "supervised" {
@@ -147,12 +282,22 @@ impl App {
                         ui,
                         "Use resident controls for supervised work. Each live turn requires confirmation.",
                     );
-                } else if let Err(error) = check_team(p) {
-                    ui.colored_label(RUST, error.to_string());
-                } else if self.drafts.edits.contains_key(&self.key("brief")) {
-                    ui.colored_label(RUST, "Save or discard changes before starting.");
-                } else if primary(ui, "Start queue simulation") {
-                    self.send(json!({"type":"startWorkflow","revision":b["revision"],"previous":run["id"]}),"");
+                } else {
+                    match start_command(p, self.drafts.edits.contains_key(&self.key("brief"))) {
+                        Err(error) => {
+                            ui.colored_label(RUST, error);
+                        }
+                        Ok(command) => {
+                            let label = match s(b, "mode") {
+                                "codex" => "Review Codex run & cost",
+                                "scripted" => "Start offline demo",
+                                _ => "Start queue simulation",
+                            };
+                            if primary(ui, label) {
+                                self.start_saved(p, command);
+                            }
+                        }
+                    }
                 }
                 ui.separator();
             }
@@ -197,6 +342,22 @@ impl App {
             base[k] = json!(s(b, k));
         }
         let mut f = self.drafts.get(&key, base.clone());
+        let before = f["mode"].clone();
+        title(ui, "Workflow runtime");
+        let mut options = vec![
+            ("supervised".into(), "Supervised work".into()),
+            ("queue".into(), "Offline queue simulation".into()),
+        ];
+        if available(p) {
+            options.extend([
+                ("scripted".into(), "Team demo · scripted offline".into()),
+                ("codex".into(), "Team collaboration · Codex".into()),
+            ]);
+        }
+        choice(ui, &mut f, "mode", &options);
+        if (f["mode"] == "queue") != (before == "queue") {
+            f["criteria"] = json!("");
+        }
         if ui.button("Load queue example").clicked() {
             f["mode"] = json!("queue");
             f["objective"] = json!("Check lunch-hour service capacity");
@@ -208,19 +369,6 @@ impl App {
         }
         field(ui, &mut f, "objective", "Shared objective", 2);
         field(ui, &mut f, "context", "Context", 3);
-        let before = f["mode"].clone();
-        choice(
-            ui,
-            &mut f,
-            "mode",
-            &[
-                ("supervised".into(), "Supervised work".into()),
-                ("queue".into(), "Offline queue simulation".into()),
-            ],
-        );
-        if f["mode"] != before {
-            f["criteria"] = json!("");
-        }
         if f["mode"] == "queue" {
             small(
                 ui,
@@ -251,12 +399,40 @@ impl App {
             );
         } else {
             field(ui, &mut f, "criteria", "Success criteria", 3);
-            small(
-                ui,
-                "Coding and other work use direct controls. T3 requires supervision.",
-            );
+            match s(&f, "mode") {
+                "codex" => {
+                    ui.colored_label(
+                        RUST,
+                        "Automatic model turns may cost money. Review data sharing and confirm before starting.",
+                    );
+                    if p["collaboration"]["codex"] != true {
+                        small(
+                            ui,
+                            "Codex unavailable here. You can save the brief or choose the offline demo.",
+                        );
+                    }
+                }
+                "scripted" => small(
+                    ui,
+                    "Offline rehearsal with scripted replies and sample results. No model calls or real project work.",
+                ),
+                _ => small(
+                    ui,
+                    "Use direct controls for supervised work. T3 requires supervision.",
+                ),
+            }
         }
         title(ui, "Team");
+        let shared = collaboration::collaborative(&f);
+        if shared {
+            small(
+                ui,
+                format!(
+                    "Use {} for the Chief and at least two local teammates. Direct providers stay unchanged.",
+                    collaboration::runtime(&f)
+                ),
+            );
+        }
         let mut ids = vec![];
         for a in rows(p, "agents") {
             let chief = a["chief"] == true;
@@ -268,7 +444,11 @@ impl App {
                         "{} · {} · {}",
                         s(a, "name"),
                         if chief { "Chief" } else { s(a, "role") },
-                        s(a, "provider")
+                        if shared && a["provider"] == "sim" {
+                            "Local"
+                        } else {
+                            s(a, "provider")
+                        }
                     ),
                 );
             });
@@ -278,13 +458,294 @@ impl App {
         }
         f["members"] = json!(ids);
         self.drafts.edit(&key, &base, &f);
+        let error = if shared { validate(p, &f).err() } else { None };
+        if let Some(message) = &error {
+            ui.colored_label(RUST, message);
+        }
         ui.horizontal_wrapped(|ui| {
-            if primary(ui, "Save brief and team") {
+            if ui
+                .add_enabled_ui(error.is_none(), |ui| primary(ui, "Save brief and team"))
+                .inner
+            {
                 self.send(f, &key);
             }
             if self.drafts.edits.contains_key(&key) && ui.button("Discard draft").clicked() {
                 self.drafts.edits.remove(&key);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(mode: &str) -> Value {
+        let agents = ["Ari", "Bee", "Cal"].map(|name| {
+            json!({
+                "id":name, "name":name, "role":"Writer", "chief":name=="Ari",
+                "model":"local","provider":"sim","transport":"sim"
+            })
+        });
+        json!({
+            "id":"town","name":"Garden","agents":agents,
+            "collaboration":{"available":true,"codex":true,"model":"mock-123"},
+            "brief":{"mode":mode,"revision":4,"objective":"Make a map",
+                "context":"Test town","criteria":"Includes paths",
+                "members":["Ari","Bee","Cal"],"team":agents},
+            "workflow":{"id":"previous","brief":{"revision":3}}
+        })
+    }
+
+    #[test]
+    fn launch_requires_capability_saved_revision_and_local_team() {
+        let p = project("scripted");
+        assert_eq!(
+            start_command(&p, false).unwrap(),
+            json!({"type":"startWorkflow","revision":4,"previous":"previous"})
+        );
+        assert!(start_command(&p, true).is_err());
+        for (pointer, value) in [
+            ("/brief/revision", Value::Null),
+            ("/brief/members", json!(["Ari", "Bee"])),
+            ("/brief/context", json!("  ")),
+            ("/collaboration", Value::Null),
+            ("/collaboration/available", json!(false)),
+            ("/agents/1/transport", json!("mcp")),
+            ("/agents/2/provider", json!("custom")),
+            ("/agents/0/name", json!("Renamed")),
+        ] {
+            let mut changed = p.clone();
+            *changed.pointer_mut(pointer).unwrap() = value;
+            assert!(start_command(&changed, false).is_err(), "{pointer}");
+        }
+        let mut changed = p.clone();
+        changed["agents"][2]["threadId"] = json!("thread");
+        assert!(start_command(&changed, false).unwrap_err().contains("T3"));
+        changed = p;
+        changed["collaboration"] = Value::Null;
+        changed["brief"]["mode"] = json!("queue");
+        assert!(start_command(&changed, false).is_ok());
+        changed["brief"]["mode"] = json!("supervised");
+        assert!(start_command(&changed, false).is_err());
+    }
+
+    fn app_for_render(p: &Value) -> (App, std::sync::mpsc::Receiver<Message>) {
+        let (tx, commands) = std::sync::mpsc::channel();
+        let (_, rx) = std::sync::mpsc::channel();
+        let mut app = App::with_backend(Backend { tx, rx });
+        app.state = Arc::new(json!({"project":p}));
+        (app, commands)
+    }
+
+    #[test]
+    fn codex_review_binds_exact_model_without_sending_a_command() {
+        let mut p = project("codex");
+        let (mut app, commands) = app_for_render(&p);
+        app.selected = "workflow".into();
+        app.start_saved(&p, start_command(&p, false).unwrap());
+        assert!(commands.try_recv().is_err());
+        let dialog = app.confirmation.as_ref().unwrap();
+        for label in [
+            "mock-123",
+            "charges",
+            "Up to 48 requests",
+            "30 minutes",
+            "4096 output tokens per turn",
+            "no dollar cap",
+            "cannot undo requests already sent",
+            "saved brief",
+            "roles",
+            "relevant memory",
+            "team outputs",
+            "Ari",
+            "Bee",
+            "Cal",
+        ] {
+            assert!(dialog.body.contains(label), "{label}");
+        }
+        assert_eq!(
+            dialog.command,
+            json!({"type":"startWorkflow","revision":4,"previous":"previous","confirmModel":"mock-123"})
+        );
+        assert!(app.review_current(&dialog.command));
+        let mut replaced = p.clone();
+        replaced["collaboration"]["model"] = json!("mock-456");
+        app.state = Arc::new(json!({"project":replaced}));
+        assert!(!app.review_current(&dialog.command));
+        p["collaboration"]["codex"] = json!(false);
+        assert!(start_command(&p, false).is_err());
+        p["collaboration"]["codex"] = json!(true);
+        p["collaboration"]["model"] = json!(" ");
+        assert!(start_command(&p, false).is_err());
+    }
+
+    #[test]
+    fn only_explicit_authorization_dispatches_the_saved_run_at_minimum_window_size() {
+        let p = project("codex");
+        let (mut app, commands) = app_for_render(&p);
+        app.selected = "workflow".into();
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let mut draw = |events| {
+            ctx.run(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900., 590.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| app.draw(ctx),
+            )
+        };
+        let mut click = |caption: &str| {
+            draw(vec![]);
+            let frame = draw(vec![]);
+            let pos = frame
+                .shapes
+                .iter()
+                .rev()
+                .find_map(|shape| {
+                    if let egui::Shape::Text(t) = &shape.shape
+                        && t.galley.text() == caption
+                    {
+                        assert!(shape.clip_rect.contains(t.pos));
+                        assert!(shape.clip_rect.contains(t.pos + t.galley.size()));
+                        Some(t.pos + t.galley.size() * 0.5)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| panic!("Missing {caption}"));
+            for pressed in [true, false] {
+                draw(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+        };
+        click("Review Codex run & cost");
+        click("Cancel");
+        assert!(commands.try_recv().is_err());
+        click("Review Codex run & cost");
+        assert!(commands.try_recv().is_err());
+        click("Authorize Codex run");
+        let Message::Command(cmd) = commands.try_recv().unwrap() else {
+            panic!("Expected start")
+        };
+        assert_eq!(cmd["type"], "startWorkflow");
+        assert_eq!(cmd["confirmed"], true);
+        assert_eq!(cmd["confirmModel"], "mock-123");
+        assert_eq!(cmd["previous"], "previous");
+        assert_eq!(cmd["revision"], 4);
+        assert_eq!(cmd["project"], "town");
+        assert!(commands.try_recv().is_err());
+    }
+
+    fn render(app: &mut App, panel: &str, operations: bool) -> String {
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        app.selected = panel.to_owned();
+        app.operations = operations;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1260., 1000.),
+            )),
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| app.draw(ctx))
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                if let egui::Shape::Text(t) = &shape.shape {
+                    Some(t.galley.text())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn town_and_operations_show_only_current_turns_and_match_receipts_to_replies() {
+        let mut p = project("codex");
+        p["agents"][1]["task"] = json!("Previous task");
+        p["agents"][1]["output"] = json!("Previous output");
+        p["events"] = json!([{"agent":"Bee","text":"Old direct event"}]);
+        p["workflow"] = json!({
+            "id":"this-run","brief":p["brief"],"turn":5,"phase":"pod","actor":"Bee",
+            "status":"running","chief":"Ari","summary":"Making map",
+            "log":[{"agent":"Bee","text":"Sketching paths"}],
+            "meeting":{"agenda":"Pick route","required":["Bee","Cal"],
+                "contributions":[{"agent":"Bee","text":"Take bridge"}]},
+            "pod":{"goal":"Draft map","integrator":"Cal",
+                "tasks":[{"agent":"Bee","task":"Draw bridge","artifact":"Blue ink"}],"result":"River crossing"},
+            "mail":[{"id":"a","from":"Bee","to":"Cal","status":"answered","text":"Color?"},
+                {"id":"b","from":"Cal","to":"Bee","status":"delivered","replyTo":"a","text":"Blue"},
+                {"id":"c","from":"Ari","to":"Cal","status":"saved","text":"Review"}]
+        });
+        let (mut app, commands) = app_for_render(&p);
+        for operations in [false, true] {
+            for (panel, expected) in [
+                ("Bee", &["Draw bridge", "Sketching paths"][..]),
+                (
+                    "mail",
+                    &[
+                        "Bee to Cal",
+                        "Cal to Bee",
+                        "Answered",
+                        "Reply to #1",
+                        "Delivered to model",
+                        "Saved",
+                        "Color?",
+                    ],
+                ),
+                ("meeting", &["Pick route", "Missing · Cal", "Take bridge"]),
+                ("pod", &["Integrator · Cal", "Blue ink", "River crossing"]),
+                (
+                    "workflow",
+                    &["Turn 5 · pod · Bee", "Stop workflow", "Take over"],
+                ),
+            ] {
+                let text = render(&mut app, panel, operations);
+                if operations {
+                    assert!(text.contains("Saved · Ari to Cal"));
+                }
+                for word in expected {
+                    assert!(text.contains(word), "{panel} missing {word} in {text}");
+                }
+                for old in [
+                    "Previous task",
+                    "Previous output",
+                    "Old direct event",
+                    "Start offline demo",
+                ] {
+                    assert!(!text.contains(old), "{panel} showed {old}");
+                }
+            }
+        }
+        assert!(commands.try_recv().is_err());
+        p["workflow"]["status"] = json!("succeeded");
+        p["workflow"]["check"] = json!("Paths verified");
+        p["workflow"]["decision"] = json!("Accept map");
+        p["workflow"]["projectComplete"] = json!(true);
+        let (mut done, _) = app_for_render(&p);
+        let text = render(&mut done, "workflow", false);
+        for word in ["Project complete", "Paths verified", "Accept map"] {
+            assert!(text.contains(word));
+        }
+        p["brief"]["revision"] = json!(5);
+        assert!(collaboration::current(&p).is_none());
+        let (mut revised, _) = app_for_render(&p);
+        assert!(render(&mut revised, "workflow", false).contains("Previous · r4 · succeeded"));
     }
 }
