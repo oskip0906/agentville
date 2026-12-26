@@ -42,7 +42,7 @@ pub struct LiveRun {
     review: String,
     pub dispatched: u64,
     coding_state: Option<String>,
-    repository: Option<coding::Files>,
+    repository: Option<repository::Pinned>,
 }
 
 impl LiveRun {

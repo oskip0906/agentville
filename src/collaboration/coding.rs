@@ -219,6 +219,7 @@ pub struct Verification {
     files: Files,
     checks: Vec<Check>,
     deps: Option<String>,
+    assets: coding_repo::project::Assets,
 }
 
 impl Verification {
@@ -267,6 +268,7 @@ impl Verification {
                 files,
                 checks,
                 deps: Some(repository::dependencies(spec)),
+                assets: base.assets.clone(),
             }));
         }
         let mut checks = checks(spec)?;
@@ -289,6 +291,7 @@ impl Verification {
             files,
             checks,
             deps: None,
+            assets: Default::default(),
         }))
     }
 
@@ -297,9 +300,20 @@ impl Verification {
         for check in &self.checks {
             ensure!(!cancel.load(Ordering::Acquire), "Stopped.");
             if let Some(deps) = &self.deps {
-                let (exit, actual) =
-                    crate::project_runner::run(&self.files, &check.command, deps, cancel)?;
-                let actual = repository::diagnostic(&actual)?;
+                let (exit, actual) = crate::project_runner::run_with_assets(
+                    &self.files,
+                    &self.assets,
+                    &check.command,
+                    deps,
+                    cancel,
+                )?;
+                // An untrusted test could print any asset, even encoded.
+                // Only pass a fixed diagnostic and the exit status outward.
+                let actual = if self.assets.len() == 0 {
+                    repository::diagnostic(&actual)?
+                } else {
+                    repository::opaque_diagnostic(exit, &actual, &self.files).into()
+                };
                 results.push(
                     json!({"command":check.command,"actual":actual,"exit":exit,"passed":exit==0}),
                 );
@@ -484,10 +498,10 @@ pub fn control(p: &mut Value, command: &Value) -> Result<Option<Export>> {
         let mut locks = None;
         let files = if repository {
             let base = repository::pinned(&w["brief"])?;
-            let rules = repository::rules(spec, &base)?;
+            let rules = repository::rules(spec, &base.files)?;
             let files = repository::integrated(w, &base)?;
             ensure!(
-                coding_repo::project::diff(&base, &files, &rules)? == w["coding"]["diff"],
+                coding_repo::project::diff(&base.files, &files, &rules)? == w["coding"]["diff"],
                 "Reviewed changes differ."
             );
             locks = Some(rules);

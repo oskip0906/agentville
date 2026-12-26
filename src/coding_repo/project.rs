@@ -1,5 +1,7 @@
-//! Complete UTF-8 trees. Only committed objects enter a project, and only
+//! Complete tracked trees. Only committed objects enter a project, and only
 //! a freshly validated patch can be exported to a new branch.
+mod assets;
+pub use assets::Assets;
 mod policy;
 #[cfg(test)]
 mod tests;
@@ -24,9 +26,18 @@ const MAX_DIFF: usize = 256 * 1024;
 const MAX_CHANGED: usize = 128 * 1024;
 const LIST_LIMIT: usize = MAX_FILES * (MAX_PATH + 80);
 
+fn check_tree(count: usize, bytes: usize) -> Result<()> {
+    ensure!(count <= MAX_FILES, "Project exceeds 2000 files.");
+    ensure!(bytes <= 256 * 1024 * 1024, "Project exceeds 256 MiB.");
+    Ok(())
+}
+
 fn check_size(count: usize, bytes: usize) -> Result<()> {
     ensure!(count <= MAX_FILES, "Project exceeds 2000 files.");
-    ensure!(bytes <= MAX_TOTAL, "Project exceeds 8 MiB.");
+    ensure!(
+        bytes <= MAX_TOTAL,
+        "Project exceeds 8 MiB of editable text."
+    );
     Ok(())
 }
 
@@ -93,8 +104,8 @@ fn check_checkout(root: &Path, path: &str) -> Result<()> {
 struct Tree {
     head: String,
     files: Map,
-    // ls-tree headers retain the original mode and object ID for export.
-    headers: Map,
+    assets: Assets,
+    blobs: BTreeMap<String, assets::Blob>,
 }
 
 impl Tree {
@@ -104,10 +115,8 @@ impl Tree {
         let listing = git
             .run(&["ls-tree", "-rtzl", &head], &[], LIST_LIMIT)
             .context("Cannot list project within the 2000-file path limit.")?;
-        let mut headers = Map::new();
-        let mut requests = Vec::new();
-        let mut total = 0;
-        let mut rows = Vec::new();
+        let mut total = 0usize;
+        let mut blobs = BTreeMap::new();
         let root = git.dir.parent().context(UNSAFE)?;
         let mut subtree: Option<&str> = None;
         for row in listing.split(|&b| b == 0).filter(|r| !r.is_empty()) {
@@ -134,44 +143,31 @@ impl Tree {
             );
             let id = fields.next().filter(|s| is_oid(s)).context(UNSAFE)?;
             let size: usize = fields.next().context(UNSAFE)?.parse()?;
-            ensure!(size <= MAX_FILE, "{path} exceeds 256 KiB.");
-            total += size;
-            check_size(rows.len() + 1, total)?;
+            total = total.checked_add(size).context(UNSAFE)?;
+            check_tree(blobs.len() + 1, total)?;
+            let blob = assets::Blob {
+                id: id.into(),
+                size,
+                executable: mode == "100755",
+            };
             ensure!(
-                headers
-                    .insert(path.to_owned(), format!("{mode} blob {id}"))
-                    .is_none(),
+                blobs.insert(path.to_owned(), blob).is_none(),
                 "Duplicate tree entry at {path}."
             );
             check_checkout(root, path)?;
-            writeln!(requests, "{id}")?;
-            rows.push((path, id, size));
         }
 
         if let Some(parent) = subtree {
             anyhow::bail!("Unsupported empty Git directory at {parent}.");
         }
         // Size-check the entire listing before asking for any blob bodies.
-        // Consume the binary framing by byte count, including empty files.
-        let output = git.run(&["cat-file", "--batch"], &requests, total + rows.len() * 64)?;
-        let mut rest = output.as_slice();
-        let mut files = Map::new();
-        for (path, id, size) in rows {
-            rest = rest
-                .strip_prefix(format!("{id} blob {size}\n").as_bytes())
-                .context(UNSAFE)?;
-            let (blob, tail) = rest.split_at_checked(size).context(UNSAFE)?;
-            rest = tail.strip_prefix(b"\n").context(UNSAFE)?;
-            let text =
-                std::str::from_utf8(blob).with_context(|| format!("{path} must be UTF-8 text."))?;
-            files.insert(path.to_owned(), text.to_owned());
-        }
-        ensure!(rest.is_empty(), UNSAFE);
+        let (files, assets) = Assets::classify(git, &blobs)?;
         validate(&files)?;
         Ok(Self {
             head,
             files,
-            headers,
+            assets,
+            blobs,
         })
     }
 
@@ -179,15 +175,23 @@ impl Tree {
         // Populate the dedicated, initially absent GIT_INDEX_FILE in one
         // operation. No checkout, pathspec expansion or clean/smudge filters.
         let mut index = Vec::new();
-        for (path, text) in updated {
-            let header = self.headers.get(path);
-            if self.files.get(path) == Some(text) {
-                write!(index, "{}", header.context(UNSAFE)?)?;
+        for path in updated
+            .keys()
+            .chain(self.assets.paths())
+            .collect::<BTreeSet<_>>()
+        {
+            let original = self.blobs.get(path);
+            let mode = if original.is_some_and(|b| b.executable) {
+                "100755"
             } else {
-                let mode = header.map_or("100644", |h| &h[..6]);
+                "100644"
+            };
+            if self.assets.size(path).is_some() || self.files.get(path) == updated.get(path) {
+                write!(index, "{mode} blob {}", original.context(UNSAFE)?.id)?;
+            } else {
                 let hash = git.run(
                     &["hash-object", "-w", "--no-filters", "--stdin"],
-                    text.as_bytes(),
+                    updated.get(path).context(UNSAFE)?.as_bytes(),
                     64,
                 )?;
                 write!(index, "{mode} blob {}", oid(&hash)?)?;
@@ -206,9 +210,9 @@ impl Tree {
     }
 }
 
-pub fn snapshot(root: &str) -> Result<(String, Map)> {
+pub fn snapshot(root: &str) -> Result<(String, Map, Assets)> {
     let tree = Tree::read(&Git::open_repo(root, None)?, None)?;
-    Ok((tree.head, tree.files))
+    Ok((tree.head, tree.files, tree.assets))
 }
 
 pub fn locked(files: &Map, locks: &str) -> Result<Vec<String>> {
@@ -344,6 +348,8 @@ pub fn apply(root: &str, sha: &str, updated: &Map, locks: &str) -> Result<String
     ensure!(is_oid(sha), STALE);
     let git = Git::open_repo(root, None)?;
     let tree = Tree::read(&git, Some(sha))?;
+    tree.assets.validate(updated)?;
+    tree.assets.check_locks(locks)?;
     ensure!(
         !diff(&tree.files, updated, locks)?.is_empty(),
         "No changes to export."

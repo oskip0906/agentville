@@ -182,27 +182,36 @@ impl Git {
     }
 
     fn run(&self, args: &[&str], input: &[u8], limit: usize) -> Result<Vec<u8>> {
+        self.read_output(args, input, |stdout| {
+            let mut bytes = Vec::new();
+            stdout.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+            ensure!(bytes.len() <= limit, "Git output too large.");
+            Ok(bytes)
+        })
+    }
+
+    fn read_output<T: Send>(
+        &self,
+        args: &[&str],
+        input: &[u8],
+        read: impl FnOnce(std::process::ChildStdout) -> Result<T> + Send,
+    ) -> Result<T> {
         // A seekable input cannot deadlock against a full stdout pipe.
         let mut stdin = tempfile::tempfile_in(self.scratch.path())?;
         stdin.write_all(input)?;
         stdin.rewind()?;
         let mut child = self.command(args)?.stdin(stdin).spawn().context(FAILED)?;
         let stdout = child.stdout.take().context(FAILED)?;
-        let reader = thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stdout
-                .take(limit as u64 + 1)
-                .read_to_end(&mut bytes)
-                .map(|_| bytes)
-        });
-        let status = Self::wait(&mut child, self.deadline)?;
-        let bytes = reader.join().map_err(|_| anyhow::anyhow!(FAILED))??;
-        ensure!(bytes.len() <= limit, "Git output too large.");
-        ensure!(
-            status.success() || (args[0] == "diff" && status.code() == Some(1)),
-            FAILED
-        );
-        Ok(bytes)
+        thread::scope(|scope| {
+            let reader = scope.spawn(move || read(stdout));
+            let status = Self::wait(&mut child, self.deadline)?;
+            let result = reader.join().map_err(|_| anyhow::anyhow!(FAILED))??;
+            ensure!(
+                status.success() || (args[0] == "diff" && status.code() == Some(1)),
+                FAILED
+            );
+            Ok(result)
+        })
     }
 
     // Committing a verify-only update to symbolic HEAD can append a bogus
@@ -519,7 +528,7 @@ fn publish(git: &Git, base: &str, tree: &str) -> Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[cfg(unix)]
@@ -532,7 +541,7 @@ mod tests {
         Ok(())
     }
 
-    pub(super) fn local(root: &Path, args: &[&str]) -> String {
+    pub(crate) fn local(root: &Path, args: &[&str]) -> String {
         let mut cmd = Command::new("git");
         cmd.env_clear()
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -559,7 +568,7 @@ mod tests {
         String::from_utf8(out.stdout).unwrap()
     }
 
-    pub(super) fn fixture() -> Result<(TempDir, String, [String; 2])> {
+    pub(crate) fn fixture() -> Result<(TempDir, String, [String; 2])> {
         let dir = tempfile::tempdir()?;
         let root = dir.path().canonicalize()?;
         local(&root, &["init", "--template=", "-b", "main"]);
