@@ -16,7 +16,7 @@ type Map = BTreeMap<String, String>;
 ))]
 mod linux;
 
-fn parse(command: &str) -> Result<Vec<Vec<String>>> {
+pub(crate) fn parse(command: &str) -> Result<Vec<Vec<String>>> {
     ensure!(command.len() <= 8192, "Check commands exceed 8192 bytes.");
     let mut commands = Vec::new();
     for line in command.lines().map(str::trim).filter(|s| !s.is_empty()) {

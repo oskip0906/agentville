@@ -191,7 +191,9 @@ pub fn start(p: &mut Value, c: &Value) -> Result<()> {
     }
     if !p["workflow"].is_null() {
         let mut history = rows(p, "history").to_vec();
-        history.insert(0, p["workflow"].take());
+        let mut previous = p["workflow"].take();
+        coding::repository::hide_changes(&mut previous);
+        history.insert(0, previous);
         history.truncate(5);
         p["history"] = json!(history);
     }
@@ -209,6 +211,9 @@ pub fn stop(p: &mut Value, reason: &str) {
         let run = &mut p["workflow"];
         run["status"] = json!("stopped");
         run["summary"] = json!(reason);
+        if coding::repository::enabled(run) {
+            run["coding"]["message"] = json!(reason);
+        }
         run["decision"] = json!("Open · stopped before Chief review.");
         event(p, reason, "");
     }

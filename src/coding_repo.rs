@@ -13,7 +13,6 @@ use std::{
 };
 use tempfile::TempDir;
 
-#[allow(dead_code)]
 pub mod project;
 
 type Map = BTreeMap<String, String>;
@@ -107,7 +106,16 @@ impl Git {
             .map(|p| p.join(format!("git{}", env::consts::EXE_SUFFIX)))
             .find(|p| p.is_file())
             .context("Install Git on PATH.")?;
-        let scratch = tempfile::tempdir()?;
+        // Diff staging may contain complete private source files. Restrict
+        // access at creation, before the first file or directory is written.
+        let mut scratch = tempfile::Builder::new();
+        scratch.prefix("agentville-git-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            scratch.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let scratch = scratch.tempdir()?;
         let dir = scratch.path().join("empty");
         fs::create_dir(&dir)?;
         Ok(Self {
@@ -513,6 +521,16 @@ fn publish(git: &Git, base: &str, tree: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn review_staging_is_private() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let git = Git::new()?;
+        let mode = git.scratch.path().metadata()?.permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        Ok(())
+    }
 
     pub(super) fn local(root: &Path, args: &[&str]) -> String {
         let mut cmd = Command::new("git");

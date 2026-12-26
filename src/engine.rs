@@ -597,21 +597,22 @@ impl Engine {
                 if workflow::active(&p) && w["id"] == run {
                     match &j.effect {
                         Effect::Verify(check) => {
-                            if result
-                                .and_then(|v| {
-                                    ensure!(
-                                        j.flight.verification.get()
-                                            == Some(&digest(&v.to_string())),
-                                        "Unverified results."
-                                    );
-                                    check.accept(&mut p, self.live.as_ref(), v)
-                                })
-                                .is_err()
-                            {
-                                collaboration::block(
-                                    &mut p,
-                                    "Sandbox verification failed or expired · project open",
+                            if let Err(error) = result.and_then(|v| {
+                                ensure!(
+                                    j.flight.verification.get() == Some(&digest(&v.to_string())),
+                                    "Unverified results."
                                 );
+                                check.accept(&mut p, self.live.as_ref(), v)
+                            }) {
+                                let reason = error.to_string();
+                                let message = if coding::repository::enabled(&p["workflow"])
+                                    && crate::memory::check_credentials(&reason).is_ok()
+                                {
+                                    &reason
+                                } else {
+                                    "Sandbox verification failed or expired · project open"
+                                };
+                                collaboration::block(&mut p, message);
                             }
                         }
                         Effect::Collaborate(request)
@@ -628,13 +629,12 @@ impl Engine {
                                     collaboration::block(&mut p, reason);
                                 }
                                 Ok(response) => {
-                                    if collaboration::accept(&mut p, &response, self.live.as_ref())
-                                        .is_err()
+                                    if let Err(error) =
+                                        collaboration::accept(&mut p, &response, self.live.as_ref())
                                     {
-                                        collaboration::block(
-                                            &mut p,
-                                            "Turn rejected · check action, limits and required evidence",
-                                        );
+                                        let reason =
+                                            collaboration::rejection(&p["workflow"], &error);
+                                        collaboration::block(&mut p, reason);
                                     }
                                 }
                             }

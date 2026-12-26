@@ -94,7 +94,7 @@ pub(super) fn path_ok(path: &str) -> Result<()> {
 
 // Source code routinely declares fields like 'token: String' and calls env
 // accessors. Look for credential values, not declarations or variable names.
-fn secret(text: &str) -> bool {
+pub(crate) fn secret(text: &str) -> bool {
     static SECRET: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?ix)
         -----BEGIN\x20+[^\r\n-]*PRIVATE\x20KEY
@@ -113,14 +113,18 @@ fn secret(text: &str) -> bool {
     static BARE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?imx)
         (?:password|passwd|passphrase|pwd|secret|token|authorization|cookie|(?:api|private|secret|access|signing|encryption|account)[_-]?key)
-        [0-9]*(?:[-_](?:prod|production|dev|test|staging|local|qa))?\s*[:=]\s*([\w+/!@%&=.-]+)\s*(?:$|;|\x23)
+        [0-9]*(?:[-_](?:prod|production|dev|test|staging|local|qa))?\s*([:=])\s*([\w+/!@%&=.-]+)\s*(?:$|;|\x23)
     ").unwrap()
     });
     SECRET.is_match(text)
         || BARE.captures_iter(text).any(|m| {
             !matches!(
-                &m[1],
-                "String" | "str" | "string" | "null" | "None" | "undefined"
+                (&m[1], &m[2]),
+                (":", "Token")
+                    | (
+                        _,
+                        "String" | "str" | "string" | "null" | "None" | "undefined"
+                    )
             )
         })
 }
