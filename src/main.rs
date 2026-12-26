@@ -2,6 +2,7 @@
 
 mod companion;
 mod engine;
+pub mod runtime;
 mod store;
 mod team;
 #[cfg(test)]
