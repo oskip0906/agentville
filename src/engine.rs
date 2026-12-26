@@ -106,7 +106,7 @@ pub struct Job {
     target: String,
     agent: Value,
     pub(crate) effect: Effect,
-    cancel: Arc<AtomicBool>,
+    flight: Arc<Flight>,
 }
 impl Job {
     fn new(p: &Value, i: usize, effect: Effect) -> Self {
@@ -114,16 +114,24 @@ impl Job {
             project: s(p, "id").into(),
             target: s(p, "t3Project").into(),
             agent: p["agents"][i].clone(),
+            flight: Arc::new(Flight {
+                live: matches!(&effect, Effect::Collaborate(request) if request["mode"] == "codex"),
+                cancel: AtomicBool::default(),
+                claimed: AtomicBool::default(),
+            }),
             effect,
-            cancel: Arc::default(),
         }
     }
     pub fn execute(&self, client: &Companion) -> Result<Value> {
         let a = &self.agent;
         match &self.effect {
             Effect::Collaborate(request) => {
-                ensure!(!self.cancel.load(Ordering::Acquire), "Cancelled.");
-                runtime::invoke(request, &self.cancel)
+                ensure!(!self.flight.cancel.load(Ordering::Acquire), "Cancelled.");
+                ensure!(
+                    !self.flight.claimed.swap(true, Ordering::AcqRel),
+                    "Turn already dispatched."
+                );
+                runtime::invoke(request, &self.flight.cancel)
             }
             Effect::Check(_) | Effect::CheckSteer(..) | Effect::Poll | Effect::Reconcile => {
                 client.inspect(&self.target, a)
@@ -143,13 +151,16 @@ impl Job {
     }
 }
 
+#[derive(Debug)]
 struct Flight {
-    cancel: Arc<AtomicBool>,
+    cancel: AtomicBool,
+    claimed: AtomicBool,
     live: bool,
 }
 
 pub struct Engine {
-    flights: HashMap<String, Flight>,
+    flights: HashMap<String, Arc<Flight>>,
+    live: Option<collaboration::LiveRun>,
     configured: bool,
     model: String,
     store: Store,
@@ -214,6 +225,7 @@ impl Engine {
             store,
             client,
             flights: HashMap::new(),
+            live: None,
             configured: runtime::configured(),
             model: runtime::model(),
             pending: HashSet::new(),
@@ -263,13 +275,8 @@ impl Engine {
     fn track(&mut self, jobs: &[Job]) {
         for j in jobs {
             if let Effect::Collaborate(request) = &j.effect {
-                self.flights.insert(
-                    s(&request["input"], "run").into(),
-                    Flight {
-                        cancel: j.cancel.clone(),
-                        live: request["mode"] == "codex",
-                    },
-                );
+                self.flights
+                    .insert(s(&request["input"], "run").into(), j.flight.clone());
                 continue;
             }
             self.pending.insert((
@@ -289,6 +296,7 @@ impl Engine {
         let hash = digest(&c.to_string());
         let mut jobs = Vec::new();
         let mut stopped = None;
+        let mut authorized = None;
         let project = self.store.transaction(|| {
             if let Some(prior) = self.store.receipt(id)? {
                 ensure!(prior["hash"] == hash, "Command ID already used.");
@@ -339,13 +347,11 @@ impl Engine {
                         }
                         if live {
                             ensure!(
-                                self.configured
-                                    && !self.model.is_empty()
-                                    && c["confirmed"] == true
-                                    && c["confirmModel"] == self.model,
-                                "Configure Codex and confirm the exact model and possible charges."
+                                self.configured && !self.model.is_empty(),
+                                "Configure Codex before starting."
                             );
-                            p["workflow"]["model"] = json!(self.model);
+                            authorized =
+                                Some(collaboration::LiveRun::authorize(&mut p, c, &self.model)?);
                         } else {
                             p["workflow"]["model"] = json!("scripted");
                         }
@@ -401,13 +407,19 @@ impl Engine {
         if let Some(run) = stopped {
             self.cancel(&run);
         }
+        if authorized.is_some() {
+            self.live = authorized;
+        }
         if matches!(s(c, "type"), "run" | "startWorkflow") {
             self.ticking.insert(project.clone());
         }
         self.track(&jobs);
         Ok((project, jobs))
     }
-    fn cancel(&self, run: &str) {
+    fn cancel(&mut self, run: &str) {
+        if self.live.as_ref().is_some_and(|auth| auth.id == run) {
+            self.live = None;
+        }
         if let Some(flight) = self.flights.get(run) {
             flight.cancel.store(true, Ordering::Release);
         }
@@ -535,11 +547,11 @@ impl Engine {
             if !self
                 .flights
                 .get(run)
-                .is_some_and(|f| Arc::ptr_eq(&f.cancel, &j.cancel))
+                .is_some_and(|f| Arc::ptr_eq(f, &j.flight))
             {
                 return Ok(vec![]);
             }
-            if !j.cancel.load(Ordering::Acquire) {
+            if !j.flight.cancel.load(Ordering::Acquire) {
                 let mut p = self.store.get(&j.project)?;
                 let w = &p["workflow"];
                 if workflow::active(&p)
@@ -553,13 +565,17 @@ impl Engine {
                             "Runtime failed or timed out · no automatic retry",
                         ),
                         Ok(response) => {
-                            if collaboration::accept(&mut p, &response).is_err() {
+                            if collaboration::accept(&mut p, &response, self.live.as_ref()).is_err()
+                            {
                                 collaboration::block(
                                     &mut p,
                                     "Turn rejected · check action, limits and required evidence",
                                 );
                             }
                         }
+                    }
+                    if !workflow::active(&p) {
+                        self.cancel(run);
                     }
                     self.store.put(&p)?;
                 }
@@ -732,7 +748,7 @@ impl Engine {
         workflow::check_team(p)?;
         let actor = s(w, "actor");
         let role = self.role(p, actor)?;
-        let request = collaboration::request(p, &role)?;
+        let request = collaboration::request(p, &role, self.live.as_ref())?;
         Ok(Job::new(
             p,
             index(p, actor)?,
@@ -755,13 +771,27 @@ impl Engine {
                 } else {
                     match self.prepare(&p) {
                         Ok(job) => {
+                            // Reserve before handing the job to the runtime. Failed,
+                            // cancelled and rejected requests still use a turn.
+                            if p["brief"]["mode"] == "codex" {
+                                let auth = self
+                                    .live
+                                    .as_mut()
+                                    .ok_or_else(|| anyhow!("Missing run authorization."))?;
+                                auth.dispatched += 1;
+                                p["workflow"]["dispatched"] = json!(auth.dispatched);
+                            } else {
+                                changed = false;
+                            }
                             jobs.push(job);
-                            changed = false;
                         }
-                        Err(_) => collaboration::block(
-                            &mut p,
-                            "Cannot prepare turn · review saved roles, team and brief",
-                        ),
+                        Err(_) => {
+                            self.cancel(run);
+                            collaboration::block(
+                                &mut p,
+                                "Cannot prepare turn · review roles, team, brief and run limits",
+                            );
+                        }
                     }
                 }
             } else if changed {

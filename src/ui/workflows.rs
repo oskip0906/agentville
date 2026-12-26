@@ -2,6 +2,7 @@ use super::{
     inspector::{choice, field},
     *,
 };
+use crate::collaboration::{DEFAULT_TURNS, MAX_MODEL_TURNS, review_id};
 use crate::workflow::{active, check_team, describe};
 
 pub(super) fn team(b: &Value) -> String {
@@ -105,7 +106,27 @@ fn validate(p: &Value, f: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn start_command(p: &Value, dirty: bool) -> Result<Value, String> {
+fn parse_limit(text: &str) -> Result<u64, String> {
+    text.parse::<u64>()
+        .ok()
+        .filter(|n| (1..=MAX_MODEL_TURNS).contains(n) && text.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| format!("Enter a whole number from 1 to {MAX_MODEL_TURNS}."))
+}
+
+fn limit_warning(b: &Value, limit: u64) -> String {
+    // Plan, one contribution per teammate, reply, decision, two tasks,
+    // integration, independent check and Chief verdict.
+    let minimum = rows(b, "members").len() as u64 + 7;
+    if limit < minimum {
+        format!(
+            "This team cannot finish at this limit. A Chief verdict needs at least {minimum} turns. Only partial evidence can be saved."
+        )
+    } else {
+        String::new()
+    }
+}
+
+fn start_command(p: &Value, dirty: bool, turns: &str) -> Result<Value, String> {
     let b = &p["brief"];
     if active(p) || b["revision"].as_u64().unwrap_or_default() == 0 || dirty {
         return Err("Save or discard changes before starting.".into());
@@ -120,6 +141,14 @@ fn start_command(p: &Value, dirty: bool) -> Result<Value, String> {
                 return Err("Codex is unavailable. Choose the offline demo or review the runtime configuration.".into());
             }
             command["confirmModel"] = runtime["model"].clone();
+            let limit = parse_limit(turns)?;
+            command["turnLimit"] = json!(limit);
+            command["reviewId"] = json!(review_id(
+                p,
+                &command["previous"],
+                s(runtime, "model"),
+                limit
+            ));
         }
     } else if b["mode"] != "queue" {
         return Err("Choose a supported workflow.".into());
@@ -129,19 +158,38 @@ fn start_command(p: &Value, dirty: bool) -> Result<Value, String> {
 }
 
 impl App {
+    fn limit_key(&self, p: &Value) -> String {
+        self.key(&format!(
+            "limit/{}/{}",
+            p["brief"]["revision"],
+            s(&p["workflow"], "id")
+        ))
+    }
+
+    fn limit_form(&self, p: &Value) -> Value {
+        self.drafts.get(
+            &self.limit_key(p),
+            json!({"turnLimit":DEFAULT_TURNS.to_string()}),
+        )
+    }
+
     fn start_saved(&mut self, p: &Value, command: Value) {
         if command["confirmModel"].is_string() {
             let b = &p["brief"];
+            let Some(limit) = command["turnLimit"].as_u64() else {
+                return;
+            };
+            let warning = limit_warning(b, limit);
             self.confirm(
                 command,
-                "",
+                &self.limit_key(p),
                 "Authorize Codex run",
                 format!(
                     "Model · {}\nProject · {} · revision {}\n\n\
-                    Up to 48 requests over 30 minutes, with at most 4096 output tokens per turn. \
-                    Requests may incur charges or use account quota. There is no dollar cap.\n\n\
-                    The Chief runs through review without asking for input. \
-                    Stopping prevents further turns but cannot undo requests already sent.\n\n\
+                    Turn limit · {limit} · one request per turn · 30 minutes maximum. \
+                    Up to 90 seconds and 4096 output tokens per turn. {warning}\n\n\
+                    The team works without asking for input. Turns may incur charges or use account quota. There is no dollar cap. \
+                    Stop prevents further turns but cannot undo requests already sent or their charges.\n\n\
                     Codex receives the saved brief, roles, relevant memory and team outputs, including mail and artifacts. \
                     All selected identities use this model for this run. Their direct providers stay unchanged.\n\n\
                     {}\n\n{}",
@@ -162,6 +210,7 @@ impl App {
             || start_command(
                 &self.state["project"],
                 self.drafts.edits.contains_key(&self.key("brief")),
+                s(&self.limit_form(&self.state["project"]), "turnLimit"),
             )
             .is_ok_and(|current| current == *command)
     }
@@ -190,8 +239,9 @@ impl App {
                     collaboration::turn(run)
                 } else {
                     format!(
-                        "{} · project {}",
+                        "{} · {} · project {}",
                         s(run, "status"),
+                        collaboration::progress(run),
                         if run["projectComplete"] == true {
                             "complete"
                         } else {
@@ -283,7 +333,29 @@ impl App {
                         "Use resident controls for supervised work. Each live turn requires confirmation.",
                     );
                 } else {
-                    match start_command(p, self.drafts.edits.contains_key(&self.key("brief"))) {
+                    let mut form = self.limit_form(p);
+                    if b["mode"] == "codex" {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Turn limit (1–{MAX_MODEL_TURNS})"));
+                            field(ui, &mut form, "turnLimit", "", 1);
+                        });
+                        self.drafts.edit(
+                            &self.limit_key(p),
+                            &json!({"turnLimit":DEFAULT_TURNS.to_string()}),
+                            &form,
+                        );
+                        if let Ok(limit) = parse_limit(s(&form, "turnLimit")) {
+                            let warning = limit_warning(b, limit);
+                            if !warning.is_empty() {
+                                ui.colored_label(RUST, warning);
+                            }
+                        }
+                    }
+                    match start_command(
+                        p,
+                        self.drafts.edits.contains_key(&self.key("brief")),
+                        s(&form, "turnLimit"),
+                    ) {
                         Err(error) => {
                             ui.colored_label(RUST, error);
                         }
@@ -501,10 +573,10 @@ mod tests {
     fn launch_requires_capability_saved_revision_and_local_team() {
         let p = project("scripted");
         assert_eq!(
-            start_command(&p, false).unwrap(),
+            start_command(&p, false, "20").unwrap(),
             json!({"type":"startWorkflow","revision":4,"previous":"previous"})
         );
-        assert!(start_command(&p, true).is_err());
+        assert!(start_command(&p, true, "20").is_err());
         for (pointer, value) in [
             ("/brief/revision", Value::Null),
             ("/brief/members", json!(["Ari", "Bee"])),
@@ -517,17 +589,21 @@ mod tests {
         ] {
             let mut changed = p.clone();
             *changed.pointer_mut(pointer).unwrap() = value;
-            assert!(start_command(&changed, false).is_err(), "{pointer}");
+            assert!(start_command(&changed, false, "20").is_err(), "{pointer}");
         }
         let mut changed = p.clone();
         changed["agents"][2]["threadId"] = json!("thread");
-        assert!(start_command(&changed, false).unwrap_err().contains("T3"));
+        assert!(
+            start_command(&changed, false, "20")
+                .unwrap_err()
+                .contains("T3")
+        );
         changed = p;
         changed["collaboration"] = Value::Null;
         changed["brief"]["mode"] = json!("queue");
-        assert!(start_command(&changed, false).is_ok());
+        assert!(start_command(&changed, false, "20").is_ok());
         changed["brief"]["mode"] = json!("supervised");
-        assert!(start_command(&changed, false).is_err());
+        assert!(start_command(&changed, false, "20").is_err());
     }
 
     fn app_for_render(p: &Value) -> (App, std::sync::mpsc::Receiver<Message>) {
@@ -543,13 +619,14 @@ mod tests {
         let mut p = project("codex");
         let (mut app, commands) = app_for_render(&p);
         app.selected = "workflow".into();
-        app.start_saved(&p, start_command(&p, false).unwrap());
+        app.start_saved(&p, start_command(&p, false, "20").unwrap());
         assert!(commands.try_recv().is_err());
         let dialog = app.confirmation.as_ref().unwrap();
         for label in [
             "mock-123",
             "charges",
-            "Up to 48 requests",
+            "Turn limit · 20",
+            "90 seconds",
             "30 minutes",
             "4096 output tokens per turn",
             "no dollar cap",
@@ -566,7 +643,7 @@ mod tests {
         }
         assert_eq!(
             dialog.command,
-            json!({"type":"startWorkflow","revision":4,"previous":"previous","confirmModel":"mock-123"})
+            json!({"type":"startWorkflow","revision":4,"previous":"previous","confirmModel":"mock-123","turnLimit":20,"reviewId":review_id(&p, &json!("previous"), "mock-123", 20)})
         );
         assert!(app.review_current(&dialog.command));
         let mut replaced = p.clone();
@@ -574,10 +651,68 @@ mod tests {
         app.state = Arc::new(json!({"project":replaced}));
         assert!(!app.review_current(&dialog.command));
         p["collaboration"]["codex"] = json!(false);
-        assert!(start_command(&p, false).is_err());
+        assert!(start_command(&p, false, "20").is_err());
         p["collaboration"]["codex"] = json!(true);
         p["collaboration"]["model"] = json!(" ");
-        assert!(start_command(&p, false).is_err());
+        assert!(start_command(&p, false, "20").is_err());
+    }
+
+    #[test]
+    fn older_codex_runs_show_saved_evidence_without_assuming_a_budget() {
+        let mut p = project("codex");
+        p["workflow"] = json!({"id":"legacy", "brief":p["brief"], "status":"stopped",
+            "turn":34, "summary":"Earlier evidence"});
+        let (mut app, commands) = app_for_render(&p);
+        let text = render(&mut app, "workflow", false);
+        assert!(text.contains("34 accepted turns · limit unavailable"));
+        assert!(text.contains("Earlier evidence"));
+        assert_eq!(app.limit_form(&p)["turnLimit"], "20");
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn limit_is_per_run_and_stale_review_cannot_authorize() {
+        let mut p = project("codex");
+        let (mut app, commands) = app_for_render(&p);
+        app.selected = "workflow".into();
+        for invalid in ["", "0", "31", "1.5", "-1", "lots", "+17"] {
+            assert!(start_command(&p, false, invalid).is_err());
+        }
+        for valid in [1, 17, 30] {
+            let cmd = start_command(&p, false, &valid.to_string()).unwrap();
+            assert_eq!(cmd["turnLimit"], valid);
+        }
+        assert!(limit_warning(&p["brief"], 10).is_empty());
+        let key = app.limit_key(&p);
+        app.drafts
+            .edits
+            .insert(key.clone(), json!({"turnLimit":"1"}));
+        let text = render(&mut app, "workflow", false);
+        assert!(text.contains("cannot finish"));
+        app.start_saved(&p, start_command(&p, false, "1").unwrap());
+        let dialog = app.confirmation.as_ref().unwrap();
+        assert!(dialog.body.contains("at least 10 turns"));
+        let command = dialog.command.clone();
+        assert!(app.review_current(&command));
+        app.drafts
+            .edits
+            .insert(key.clone(), json!({"turnLimit":"17"}));
+        assert!(!app.review_current(&command));
+        app.drafts.edits.insert(key, json!({"turnLimit":"1"}));
+        for path in [
+            "/brief/objective",
+            "/brief/context",
+            "/brief/team/1/name",
+            "/workflow/id",
+        ] {
+            let mut changed = p.clone();
+            *changed.pointer_mut(path).unwrap() = json!("changed");
+            app.state = Arc::new(json!({"project":changed}));
+            assert!(!app.review_current(&command));
+        }
+        p["workflow"]["id"] = json!("new run");
+        assert_eq!(app.limit_form(&p)["turnLimit"], "20");
+        assert!(commands.try_recv().is_err());
     }
 
     #[test]
@@ -600,7 +735,7 @@ mod tests {
                 |ctx| app.draw(ctx),
             )
         };
-        let mut click = |caption: &str| {
+        let mut click = |caption: &str, edit: Option<&str>| {
             draw(vec![]);
             let frame = draw(vec![]);
             let pos = frame
@@ -630,19 +765,34 @@ mod tests {
                     },
                 ]);
             }
+            if let Some(text) = edit {
+                draw(vec![
+                    egui::Event::Key {
+                        key: egui::Key::A,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::COMMAND,
+                    },
+                    egui::Event::Text(text.into()),
+                ]);
+            }
         };
-        click("Review Codex run & cost");
-        click("Cancel");
+        click("20", Some("1"));
+        click("Review Codex run & cost", None);
+        click("Cancel", None);
         assert!(commands.try_recv().is_err());
-        click("Review Codex run & cost");
+        click("1", Some("17"));
+        click("Review Codex run & cost", None);
         assert!(commands.try_recv().is_err());
-        click("Authorize Codex run");
+        click("Authorize Codex run", None);
         let Message::Command(cmd) = commands.try_recv().unwrap() else {
             panic!("Expected start")
         };
         assert_eq!(cmd["type"], "startWorkflow");
         assert_eq!(cmd["confirmed"], true);
         assert_eq!(cmd["confirmModel"], "mock-123");
+        assert_eq!(cmd["turnLimit"], 17);
         assert_eq!(cmd["previous"], "previous");
         assert_eq!(cmd["revision"], 4);
         assert_eq!(cmd["project"], "town");
@@ -682,7 +832,7 @@ mod tests {
         p["agents"][1]["output"] = json!("Previous output");
         p["events"] = json!([{"agent":"Bee","text":"Old direct event"}]);
         p["workflow"] = json!({
-            "id":"this-run","brief":p["brief"],"turn":5,"phase":"pod","actor":"Bee",
+            "id":"this-run","brief":p["brief"],"turn":5,"turnLimit":17,"dispatched":6,"phase":"pod","actor":"Bee",
             "status":"running","chief":"Ari","summary":"Making map",
             "log":[{"agent":"Bee","text":"Sketching paths"}],
             "meeting":{"agenda":"Pick route","required":["Bee","Cal"],
@@ -713,7 +863,11 @@ mod tests {
                 ("pod", &["Integrator · Cal", "Blue ink", "River crossing"]),
                 (
                     "workflow",
-                    &["Turn 5 · pod · Bee", "Stop workflow", "Take over"],
+                    &[
+                        "Turns 6/17 · 11 remaining · pod · Bee",
+                        "Stop workflow",
+                        "Take over",
+                    ],
                 ),
             ] {
                 let text = render(&mut app, panel, operations);
