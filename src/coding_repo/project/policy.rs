@@ -1,4 +1,4 @@
-use super::{MAX_FILE, MAX_PATH, Map, check_size};
+use super::{Assets, MAX_FILE, MAX_PATH, Map, check_size};
 use anyhow::{Result, ensure};
 use regex::Regex;
 use std::{
@@ -129,20 +129,51 @@ pub(crate) fn secret(text: &str) -> bool {
         })
 }
 
-pub(super) fn validate(files: &Map) -> Result<()> {
-    check_size(files.len(), files.values().map(String::len).sum())?;
+pub(super) fn asset_secret(bytes: &[u8]) -> bool {
+    if !bytes.contains(&0)
+        && let Ok(text) = std::str::from_utf8(bytes)
+    {
+        return secret(text);
+    }
+    static BINARY: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+        regex::bytes::Regex::new(r#"(?ix-u)
+            -----BEGIN\x20[A-Z0-9\x20]{0,40}PRIVATE\x20KEY
+            |(?:password|passwd|passphrase|pwd|secret|token|authorization|cookie|(?:api|private|secret|access|signing|encryption|account)[_-]?key)["']?[\x20\t]{0,8}[:=][\x20\t]{0,8}(?:["'`][^\s\x00"'`]+|[a-z0-9_+/!@%&=.-]{4,})
+            |\b(?:gh[pousr]_|github_pat_|sk-|npm_|hf_|pypi-|dop_v1_|xox[baprs]-|AIza|glpat-|[sr]k_(?:live|test)_)[a-z0-9_-]{6,}
+            |\b(?:AKIA|ASIA)[A-Z0-9]{16}\b
+            |\beyJ[\w-]+\.[\w-]+\.[\w-]+
+            |\bbearer\s+[\w.+/=-]{6,}|\bbasic\s+[\w+/]{8,}={1,2}"#).unwrap()
+    });
+    BINARY.is_match(bytes)
+}
+
+pub(super) fn paths(files: &Map, assets: &Assets) -> Result<()> {
     // Reject ambiguous names and file/directory collisions before staging.
     let mut names = BTreeMap::new();
-    for (path, text) in files {
+    for path in files.keys().chain(assets.paths()) {
         path_ok(path)?;
+        ensure!(
+            !(files.contains_key(path) && assets.size(path).is_some()),
+            "Cannot change opaque file: {path}."
+        );
         for end in path.match_indices('/').map(|(i, _)| i).chain([path.len()]) {
             let name = &path[..end];
             let previous = names.entry(name.to_lowercase()).or_insert(name);
             ensure!(
-                *previous == name && (end == path.len() || !files.contains_key(name)),
+                *previous == name
+                    && (end == path.len()
+                        || (!files.contains_key(name) && assets.size(name).is_none())),
                 "Conflicting project paths: {previous} and {path}."
             );
         }
+    }
+    Ok(())
+}
+
+pub(super) fn validate(files: &Map) -> Result<()> {
+    check_size(files.len(), files.values().map(String::len).sum())?;
+    paths(files, &Assets::default())?;
+    for (path, text) in files {
         ensure!(text.len() <= MAX_FILE, "{path} exceeds 256 KiB.");
         ensure!(
             !text

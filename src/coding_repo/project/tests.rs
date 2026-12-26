@@ -46,7 +46,7 @@ fn exports_exact_nested_tree_without_touching_checkout_or_reflog() -> Result<()>
         .map(|p| fs::read(repo.join(p)).unwrap())
     };
     let before = state();
-    let (sha, base) = snapshot(&root)?;
+    let (sha, base, _) = snapshot(&root)?;
     assert_eq!(base[script], "#!/bin/sh\nexit 1\n");
     assert_eq!(base["apps/web/bin/empty"], "");
     let mut next = base.clone();
@@ -241,7 +241,7 @@ fn revalidates_before_publish_and_rejects_stale_head() -> Result<()> {
         "import unittest\nclass Checks(unittest.TestCase): pass\n",
     )?;
     local(repo, &["commit", "-am", "inline checks"]);
-    let (base, mut files) = snapshot(&root)?;
+    let (base, mut files, _) = snapshot(&root)?;
     assert!(apply(&root, &base, &files, "").is_err());
     files.insert("tests/check.rs".into(), "test".into());
     assert!(apply(&root, &base, &files, "").is_err());
@@ -270,13 +270,13 @@ fn revalidates_before_publish_and_rejects_stale_head() -> Result<()> {
 }
 
 #[test]
-fn rejects_non_text_and_gitlinks() -> Result<()> {
+fn rejects_credentials_unsafe_text_and_gitlinks() -> Result<()> {
     let (_dir, root, _) = fixture()?;
     let repo = Path::new(&root);
     for bytes in [
-        vec![0xff],
-        vec![0],
-        vec![b'Z'; MAX_FILE + 1],
+        b"\xffapi_key = 'example'".to_vec(),
+        b"unsafe\x1b".to_vec(),
+        [vec![b' '; MAX_FILE - 4], b"api_key = 'example'".to_vec()].concat(),
         b"api_key = 'example'".to_vec(),
     ] {
         fs::write(repo.join("one.py"), bytes)?;
@@ -309,7 +309,7 @@ fn blocks_redirected_paths_and_never_runs_repository_hooks() -> Result<()> {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let (_dir, root, _) = fixture()?;
     let repo = Path::new(&root);
-    let (base, mut files) = snapshot(&root)?;
+    let (base, mut files, _) = snapshot(&root)?;
     files.insert("alias/new".into(), "content".into());
     symlink("docs", repo.join("alias"))?;
     assert!(apply(&root, &base, &files, "").is_err());
@@ -340,7 +340,7 @@ fn batches_two_thousand_files_and_rejects_one_more() -> Result<()> {
     }
     local(repo, &["add", "."]);
     local(repo, &["commit", "-m", "full"]);
-    let (_, files) = snapshot(&root)?;
+    let (_, files, _) = snapshot(&root)?;
     assert_eq!(files.len(), MAX_FILES);
     assert_eq!(files["many/1999"], "value 1999\n");
     fs::write(folder.join("more"), "")?;
@@ -355,7 +355,7 @@ fn can_export_an_empty_tree_from_detached_head() -> Result<()> {
     let (_dir, root, _) = fixture()?;
     let repo = Path::new(&root);
     local(repo, &["update-ref", "--no-deref", "HEAD", "HEAD"]);
-    let (base, _) = snapshot(&root)?;
+    let (base, _, _) = snapshot(&root)?;
     let log = fs::read(repo.join(".git/logs/HEAD"))?;
     let branch = apply(&root, &base, &Map::new(), "")?;
     assert!(local(repo, &["ls-tree", &branch]).is_empty());
@@ -440,5 +440,86 @@ fn flags_new_inline_tests_and_custom_check_scripts_without_locking_ordinary_code
     for path in ["lib.rs", "other.mjs", "tools/check.sh"] {
         assert!(patch.contains(&format!("TEST/CONFIG CHANGE: {path}\n")));
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "synthetic 219 MiB repository"]
+fn image_heavy_tree_stays_within_the_project_budget() -> Result<()> {
+    let (_dir, root, _) = fixture()?;
+    let repo = Path::new(&root);
+    let mut data = vec![0u8; 219 * 1024 * 1024 / 113];
+    let mut state = 74573u32;
+    for byte in &mut data {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        *byte = (state >> 24) as u8;
+    }
+    fs::write(repo.join("fixture.bin"), data)?;
+    let hash = local(repo, &["hash-object", "-w", "fixture.bin"]);
+    let mut args = vec!["update-index".to_string(), "--add".into()];
+    for i in 0..113 {
+        args.extend([
+            "--cacheinfo".into(),
+            format!("100644,{},art/{i}.png", hash.trim()),
+        ]);
+    }
+    local(repo, &args.iter().map(String::as_str).collect::<Vec<_>>());
+    for i in 0..72 {
+        fs::write(repo.join(format!("docs/{i}")), "small text")?;
+    }
+    local(repo, &["add", "docs"]);
+    local(repo, &["commit", "-m", "synthetic images"]);
+    let (_, files, assets) = snapshot(&root)?;
+    assert_eq!((files.len(), assets.len()), (75, 113));
+    Ok(())
+}
+
+#[test]
+fn opaque_objects_survive_dirty_checkout_staging_and_export() -> Result<()> {
+    let (_dir, root, _) = fixture()?;
+    let repo = Path::new(&root);
+    let binary = b"\0committed\xff";
+    let large = vec![b'z'; MAX_FILE + 1];
+    fs::write(repo.join("docs/pixel.bin"), binary)?;
+    fs::write(repo.join("large.txt"), &large)?;
+    local(repo, &["add", "."]);
+    local(repo, &["update-index", "--chmod=+x", "docs/pixel.bin"]);
+    local(repo, &["commit", "-m", "assets"]);
+    fs::write(repo.join("docs/pixel.bin"), "dirty")?;
+    fs::remove_file(repo.join("large.txt"))?;
+    let (head, mut files, assets) = snapshot(&root)?;
+    assert_eq!(assets.len(), 2);
+    assert_eq!(assets.size("large.txt"), Some(large.len()));
+    assert!(!files.contains_key("docs/pixel.bin") && !files.contains_key("large.txt"));
+    assert!(assets.check_locks("!docs/pixel.bin").is_err());
+    for path in ["docs", "Docs/pixel.bin", "docs/pixel.bin", "large.txt/x"] {
+        assert!(assets.validate(&map(&[(path, "spoof")])).is_err());
+    }
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    {
+        let work = tempfile::tempdir()?;
+        assert!(
+            assets
+                .stage(work.path(), || anyhow::bail!("Stopped"))
+                .is_err()
+        );
+        assets.stage(work.path(), || Ok(()))?;
+        assert_eq!(fs::read(work.path().join("docs/pixel.bin"))?, binary);
+        assert_eq!(fs::read(work.path().join("large.txt"))?, large);
+    }
+    edit(&mut files, "one.py", Some("print(4)\n"), "")?;
+    assert!(apply(&root, &head, &files, "!large.txt").is_err());
+    let branch = apply(&root, &head, &files, "")?;
+    let objects = |rev: &str| local(repo, &["ls-tree", "-r", rev, "docs/pixel.bin", "large.txt"]);
+    assert_eq!(objects(&head), objects(&branch));
+    assert_eq!(fs::read(repo.join("docs/pixel.bin"))?, b"dirty");
+    assert!(!repo.join("large.txt").exists());
+    check_tree(2000, 256 << 20)?;
+    assert!(check_tree(1, (256 << 20) + 1).is_err());
     Ok(())
 }

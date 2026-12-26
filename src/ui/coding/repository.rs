@@ -62,7 +62,7 @@ pub(super) fn editor(ui: &mut Ui, c: &mut Value, picker: &mut Option<FolderPicke
     title(ui, "Repository & checks");
     small(
         ui,
-        "All tracked files at HEAD, including subfolders. Up to 2,000 UTF-8 files, 256 KiB each and 8 MiB total.",
+        "Up to 2,000 tracked files at HEAD and 256 MiB total. Text up to 256 KiB per file and 8 MiB combined. Binary and larger files stay unchanged.",
     );
     choose(ui, c, picker);
     field(ui, c, "root", "Local Git repository · absolute path", 1);
@@ -106,7 +106,7 @@ pub(super) fn editor(ui: &mut Ui, c: &mut Value, picker: &mut Option<FolderPicke
     ui.colored_label(RUST, PRIVACY);
 }
 
-pub(super) const PRIVACY: &str = "The entire saved commit is in scope. Codex can receive source, including locked files, and check commands and output. AgentVille stores work locally.";
+pub(super) const PRIVACY: &str = "The entire saved commit is in scope. Codex can receive text, including locked text, and check commands. For opaque files it sees only names and sizes. Check output is shared only for text-only projects. AgentVille stores work locally.";
 
 // Catch common input mistakes without inspecting the host filesystem on each frame.
 fn relative(path: &str) -> bool {
@@ -149,13 +149,19 @@ pub(super) fn validate(c: &Value) -> Result<(), String> {
 
 pub(super) fn scope(c: &Value) -> String {
     let locked = rows(c, "locked");
+    let opaque = c["opaqueCount"].as_u64().unwrap_or(0);
     let mut text = format!(
-        "{}\nBase · {}\nAll {} tracked files, including subfolders\n\nChecks · offline, no shell\n{}",
+        "{}\nBase · {}\nAll {} tracked files, including subfolders\nText · {}    Opaque · {} (unchanged)\n\nChecks · offline, no shell\n{}",
         s(c, "root"),
         s(c, "base"),
         c["fileCount"],
+        c["fileCount"].as_u64().unwrap_or(0).saturating_sub(opaque),
+        opaque,
         s(c, "checks")
     );
+    if opaque > 0 {
+        text.push_str("\nChecks read the original opaque files. Exit codes are shown and check output is withheld.");
+    }
     text.push_str("\n\nSystem tools · /usr/bin and /bin, including Python 3 and system Node.js and npm when installed. No network, personal home or account settings.\nRead-only dependency mounts");
     if crate::collaboration::coding::repository::dependencies(c).is_empty() {
         text.push_str(" · none");

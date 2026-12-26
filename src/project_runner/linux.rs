@@ -419,6 +419,7 @@ fn collect(child: &mut Child, budget: &Budget, commands: &[Vec<String>]) -> Resu
 
 pub(super) fn execute(
     files: &Map,
+    assets: &Assets,
     commands: &[Vec<String>],
     deps: &str,
     budget: &Budget,
@@ -454,13 +455,16 @@ pub(super) fn execute(
                 )
             })?;
     }
-    let mounts = dependencies::stage(dir.path(), deps, budget).map_err(|error| {
-        if storage_full(&error) {
-            anyhow!(SPACE)
-        } else {
-            error
-        }
-    })?;
+    let mounts = assets
+        .stage(&work, || budget.check())
+        .and_then(|()| dependencies::stage(dir.path(), deps, budget))
+        .map_err(|error| {
+            if storage_full(&error) {
+                anyhow!(SPACE)
+            } else {
+                error
+            }
+        })?;
     budget.check()?;
     let mut child = launch(&work, commands, &mounts)
         .and_then(|mut cmd| Ok(cmd.spawn()?))

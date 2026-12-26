@@ -221,7 +221,7 @@ fn selecting_coding_saves_a_signed_in_request_and_switching_away_clears_files() 
 fn repository() -> Value {
     let mut p = example();
     p["brief"]["coding"] = json!({
-        "kind":"repository", "root":"/tmp/fixture", "base":"a".repeat(40), "fileCount":12,
+        "kind":"repository", "root":"/tmp/fixture", "base":"a".repeat(40), "fileCount":12, "opaqueCount":3,
         "checks":"cargo test --locked --offline\npython3 tests/check.py",
         "locks":"docs/\n!tests/math.rs", "locked":["docs/readme.md","Cargo.toml"],
         "deps":"/opt/sdk => @tools\n/home/me/.cargo => @cargo\n/opt/env => .venv"
@@ -356,6 +356,8 @@ fn repository_consent_binds_scope_and_requires_fresh_dependency_trust_in_both_vi
             "Repository team",
             "Turn limit · 30",
             "All 12 tracked files",
+            "Text · 9    Opaque · 3",
+            "check output is withheld",
             "Locked files · 2",
             "docs/readme.md",
             "Cargo.toml",

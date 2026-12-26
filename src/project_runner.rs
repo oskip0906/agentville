@@ -1,4 +1,5 @@
 //! Offline project checks. Every invocation gets a new input tree and scratch space.
+use crate::coding_repo::project::Assets;
 use anyhow::{Result, ensure};
 use std::{
     collections::BTreeMap,
@@ -160,6 +161,16 @@ fn relative(path: &str) -> bool {
 }
 
 pub fn run(files: &Map, command: &str, deps: &str, cancel: &AtomicBool) -> Result<(i32, String)> {
+    run_with_assets(files, &Assets::default(), command, deps, cancel)
+}
+
+pub fn run_with_assets(
+    files: &Map,
+    assets: &Assets,
+    command: &str,
+    deps: &str,
+    cancel: &AtomicBool,
+) -> Result<(i32, String)> {
     let budget = Budget {
         cancel,
         deadline: Instant::now() + Duration::from_secs(120),
@@ -174,6 +185,7 @@ pub fn run(files: &Map, command: &str, deps: &str, cancel: &AtomicBool) -> Resul
             && files.values().map(String::len).sum::<usize>() <= 8 * 1024 * 1024,
         "Invalid project path or project exceeds the check limits (2000 files, 256 KiB each, 8 MiB total)."
     );
+    assets.validate(files)?;
     ensure!(deps.len() <= 16384, "Dependency list is too large.");
     #[cfg(all(
         target_os = "linux",
@@ -181,7 +193,7 @@ pub fn run(files: &Map, command: &str, deps: &str, cancel: &AtomicBool) -> Resul
         target_pointer_width = "64",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    return linux::execute(files, &commands, deps, &budget);
+    return linux::execute(files, assets, &commands, deps, &budget);
     #[cfg(not(all(
         target_os = "linux",
         target_env = "gnu",
