@@ -550,7 +550,7 @@ impl Rpc<'_> {
                         );
                         let rejected = if board {
                             "assignment"
-                        } else if record["action"] == "blocked" {
+                        } else if record["action"] == "blocked" && record.get("reason").is_none() {
                             "reason"
                         } else {
                             "fields"

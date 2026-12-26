@@ -869,7 +869,7 @@ pub fn accept(p: &mut Value, response: &Value, live: Option<&LiveRun>) -> Result
         append(&mut w["usage"], entry)?;
         if rejected {
             let issue = match s(response, "rejected") {
-                "reason" => recovery::REASON,
+                "reason" => return recovery::missing_reason(p),
                 "assignment" => ASSIGN_OWNERS,
                 "fields" => {
                     ReplyIssue("Invalid record · use the requested action, fields and types.")

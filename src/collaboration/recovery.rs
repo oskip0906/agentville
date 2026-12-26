@@ -11,8 +11,7 @@ impl std::fmt::Display for ReplyIssue {
     }
 }
 
-pub(super) const REASON: ReplyIssue =
-    ReplyIssue("Invalid block · supply a short reason of 1–240 characters.");
+const REASON: ReplyIssue = ReplyIssue("Invalid block · supply a short reason of 1–240 characters.");
 
 pub fn reject(p: &mut Value, error: &anyhow::Error) {
     if let Some(issue) = error.downcast_ref::<ReplyIssue>()
@@ -26,7 +25,24 @@ pub fn reject(p: &mut Value, error: &anyhow::Error) {
     );
 }
 
+// Both a missing schema field and a blank string require correction.
+// On a repeated meeting block, record only what the coordinator observed.
+pub(super) fn missing_reason(p: &mut Value) -> Result<()> {
+    let w = &p["workflow"];
+    if w["phase"] == "meeting" && w["actor"] != w["chief"] && !w["retry"].is_null() {
+        return recover(p, "Teammate blocked again without a valid reason.", true);
+    }
+    anyhow::bail!(REASON)
+}
+
 pub(super) fn resident_block(p: &mut Value, response: &Value) -> Result<()> {
+    if response.get("reason").is_none()
+        || response["reason"]
+            .as_str()
+            .is_some_and(|r| r.trim().is_empty())
+    {
+        return missing_reason(p);
+    }
     let reason = s(response, "reason");
     crate::memory::check_credentials(reason)?;
     // Protocol questions and approvals are already terminal in both adapters.

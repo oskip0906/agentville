@@ -906,11 +906,21 @@ fn safety_blocks_and_requests_are_final_even_with_turns_left() -> Result<()> {
 
 #[test]
 fn second_block_in_opening_exchange_becomes_a_concern_and_reaches_a_verdict() -> Result<()> {
-    for blocked_step in ["contribute", "reply"] {
+    let reason = "Blocked by missing test expectations.";
+    let fallback = "Teammate blocked again without a valid reason.";
+    for (blocked_step, block, expected) in [
+        (
+            "contribute",
+            json!({"action":"blocked","reason":reason}),
+            reason,
+        ),
+        ("reply", json!({"action":"blocked","reason":reason}), reason),
+        ("contribute", json!({"action":"blocked"}), fallback),
+        ("reply", json!({"action":"blocked","reason":"  "}), fallback),
+    ] {
         let (_dir, mut e) = setup()?;
         save(&mut e, "chatgpt", 4)?;
         start(&mut e, runtime::signed_in::MODEL)?;
-        let reason = "Blocked by missing test expectations.";
         let mut blocks = 0;
         let mut decided = false;
         while workflow::active(&project(&e)) {
@@ -920,15 +930,24 @@ fn second_block_in_opening_exchange_becomes_a_concern_and_reaches_a_verdict() ->
             let mut answer = collaboration::fixture_reply(w, input)?;
             if input["action"] == blocked_step && blocks < 2 {
                 if blocks == 1 {
-                    assert!(s(input, "retry").contains(reason));
-                    assert!(s(w, "summary").contains(reason));
+                    let prompt = if expected == reason {
+                        reason
+                    } else {
+                        "supply a short reason"
+                    };
+                    assert!(s(input, "retry").contains(prompt));
+                    assert!(s(w, "summary").contains(prompt));
                 }
                 blocks += 1;
-                answer = json!({"action":"blocked","reason":reason});
+                let result = runtime::signed_in::fixture_record(request(&job), &block);
+                e.reply(job, result)?;
+                continue;
             } else if input["action"] == "decide" {
                 assert_eq!(w["mail"][0]["status"], "concern");
                 assert_eq!(rows(input, "contributions").len(), 3);
-                assert_eq!(input["contributions"][0]["concern"], reason);
+                assert_eq!(input["contributions"][0]["concern"], expected);
+                assert_eq!(w["turn"], rows(w, "usage").len());
+                assert_eq!(w["dispatched"], rows(w, "usage").len() + 1);
                 assert!(input["retry"].is_null());
                 decided = true;
             } else if input["action"] == "check" {
