@@ -1,6 +1,11 @@
 //! The illustrated neighbourhood and its compact operations roster.
+use crate::{
+    engine::{rows, s},
+    ui::collaboration as collab,
+};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::time::Duration;
 
 const INK: Color32 = Color32::from_rgb(39, 77, 73);
@@ -62,7 +67,13 @@ fn short(value: &str, max: usize) -> String {
 }
 
 // Each house is painted in its own local landscape, keeping the artwork crisp at any window size.
-fn house(p: &egui::Painter, rect: Rect, index: usize, running: bool, phase: f32) {
+fn house(
+    p: &egui::Painter,
+    rect: Rect,
+    index: usize,
+    running: bool,
+    phase: f32,
+) -> (Pos2, Color32, f32) {
     let x = rect.center().x;
     let y = rect.top();
     let s = (rect.width() / 210.0).min(1.12);
@@ -201,8 +212,11 @@ fn house(p: &egui::Painter, rect: Rect, index: usize, running: bool, phase: f32)
             },
         );
     }
-    let bob = if running { phase.sin() * 1.8 } else { 0. };
-    let person = pt(31., 130. + bob);
+    (pt(31., 130.), roof, s)
+}
+
+fn resident(p: &egui::Painter, person: Pos2, roof: Color32, s: f32) {
+    let edge = Color32::from_rgb(73, 91, 74);
     p.circle_filled(
         person + Vec2::new(0., -12. * s),
         5.5 * s,
@@ -243,6 +257,105 @@ fn house(p: &egui::Painter, rect: Rect, index: usize, running: bool, phase: f32)
     );
 }
 
+// Store only transient geometry and IDs, never message bodies. The clock stops
+// while motion is paused, including the stream, fountain and chimney smoke.
+#[derive(Default)]
+pub struct Motion {
+    pub paused: bool,
+    last: Option<f64>,
+    elapsed: f32,
+    run: String,
+    positions: HashMap<String, Vec2>,
+    latest: String,
+    flights: Vec<(String, f32)>,
+}
+
+impl Motion {
+    fn tick(&mut self, now: f64, run: &Value) -> f32 {
+        let dt = (now - self.last.replace(now).unwrap_or(now)).clamp(0., 0.12) as f32;
+        if self.run != s(run, "id") {
+            self.run = s(run, "id").to_owned();
+            self.positions.clear();
+            self.latest.clear();
+            self.flights.clear();
+        }
+        let mail = rows(run, "mail");
+        if let Some(last) = mail.last().filter(|m| m["id"] != self.latest) {
+            // Never replay the whole mailbox on opening the project.
+            let first = mail
+                .iter()
+                .rposition(|m| m["id"] == self.latest)
+                .map_or(mail.len() - 1, |i| i + 1);
+            if !self.paused {
+                for m in &mail[first..] {
+                    self.flights.push((s(m, "id").into(), 0.));
+                }
+                if self.flights.len() > 8 {
+                    self.flights.drain(..self.flights.len() - 8);
+                }
+            }
+            self.latest = s(last, "id").into();
+        }
+        if self.paused {
+            return 0.;
+        }
+        self.elapsed += dt;
+        self.flights.retain_mut(|(_, progress)| {
+            *progress += dt / 1.65;
+            *progress < 1.
+        });
+        dt
+    }
+
+    fn walk(&mut self, id: &str, home: Vec2, target: Vec2, dt: f32) -> Vec2 {
+        let pos = self.positions.entry(id.into()).or_insert(home);
+        if dt > 0. {
+            let delta = target - *pos;
+            *pos += delta * (dt * 4.).min(1.);
+            if delta.length() < 0.5 {
+                *pos = target;
+            }
+        }
+        *pos
+    }
+}
+
+fn gathering(run: &Value, id: &str) -> bool {
+    match s(run, "phase") {
+        "meeting" => collab::attending(run, id),
+        "pod" => collab::at_pod(run, id),
+        _ => false,
+    }
+}
+
+fn envelope(p: &egui::Painter, from: Pos2, to: Pos2, t: f32) {
+    let point = |t: f32| {
+        from + (to - from) * t - Vec2::new(0., (t * std::f32::consts::PI).sin() * 62. + 13.)
+    };
+    for i in 1..=5 {
+        let tail = t - i as f32 * 0.036;
+        if tail > 0. {
+            p.circle_filled(point(tail), 3. - i as f32 * 0.35, CREAM);
+        }
+    }
+    let center = point(t);
+    let rect = Rect::from_center_size(center, Vec2::new(26., 18.));
+    p.rect_filled(
+        rect.translate(Vec2::new(1., 3.)),
+        3.,
+        Color32::from_black_alpha(45),
+    );
+    p.rect_filled(rect, 3., CREAM);
+    p.rect_stroke(
+        rect,
+        3.,
+        Stroke::new(1.6_f32, INK),
+        egui::StrokeKind::Inside,
+    );
+    line(p, &[rect.left_top(), center, rect.right_top()], INK, 1.5);
+    p.circle_filled(center, 3., Color32::from_rgb(193, 80, 55));
+}
+
 /// Render a project neighbourhood or its compact operations roster.
 /// The caller owns selection, playback controls and the surrounding application chrome.
 pub fn show(
@@ -250,24 +363,39 @@ pub fn show(
     project: &Value,
     selected: &mut String,
     operations: bool,
-    paused: bool,
+    motion: &mut Motion,
     filter: &str,
     status_filter: usize,
 ) {
+    let run = collab::current(project)
+        .filter(|r| r["status"] == "running")
+        .unwrap_or(&Value::Null);
+    let dt = motion.tick(ui.input(|i| i.time), run);
     let agents: Vec<&Value> = project
         .get("agents")
         .and_then(Value::as_array)
         .map(|v| {
             v.iter()
                 .filter(|a| {
+                    let on_team = collab::member(run, s(a, "id"));
                     matches(a, filter)
-                        && match status_filter {
-                            1 => matches!(field(a, "status", ""), "running" | "queued" | "waiting"),
-                            2 => matches!(field(a, "status", ""), "idle" | "stopped"),
-                            3 => {
-                                matches!(field(a, "status", ""), "blocked" | "waiting" | "unknown")
+                        && if on_team {
+                            status_filter <= 1
+                        } else {
+                            match status_filter {
+                                1 => matches!(
+                                    field(a, "status", ""),
+                                    "running" | "queued" | "waiting"
+                                ),
+                                2 => matches!(field(a, "status", ""), "idle" | "stopped"),
+                                3 => {
+                                    matches!(
+                                        field(a, "status", ""),
+                                        "blocked" | "waiting" | "unknown"
+                                    )
+                                }
+                                _ => true,
                             }
-                            _ => true,
                         }
                 })
                 .collect()
@@ -281,11 +409,22 @@ pub fn show(
         roster(ui, project, &agents, selected);
         return;
     }
-    let phase = if paused {
+    if !motion.paused {
+        ui.ctx()
+            .request_repaint_after(Duration::from_millis(if run.is_null() { 100 } else { 33 }));
+    }
+    let phase = motion.elapsed * 2.;
+    let gathered: Vec<_> = agents
+        .iter()
+        .map(|a| s(a, "id"))
+        .filter(|id| gathering(run, id))
+        .collect();
+    // Reserve a permanent strip for the duration of a run, so a phase
+    // transition never shifts the houses or moving targets.
+    let plaza = if run.is_null() {
         0.
     } else {
-        ui.ctx().request_repaint_after(Duration::from_millis(100));
-        ui.input(|i| i.time as f32) * 2.
+        82. + 36. * rows(&run["brief"], "members").len().div_ceil(5) as f32
     };
     let height = ui.available_height();
     egui::ScrollArea::vertical()
@@ -295,7 +434,7 @@ pub fn show(
             let w = ui.available_width();
             let cols = if w > 810. && agents.len() > 4 { 3 } else { 2 };
             let n = agents.len().div_ceil(cols).max(2);
-            let h = height.max(222. * n as f32 + 32.);
+            let h = height.max(222. * n as f32 + 32. + plaza);
             let (r, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
             let p = ui.painter_at(r);
             let pt = |x: f32, y: f32| r.min + Vec2::new(x, y);
@@ -303,7 +442,8 @@ pub fn show(
             let lane = Color32::from_rgb(243, 218, 165);
             let water = Color32::from_rgb(116, 194, 191);
             let center = w * 0.46;
-            let row_h = (h - 32.) / n as f32;
+            let row_h = (h - 32. - plaza) / n as f32;
+            let row_top = |row: usize| 16. + row_h * row as f32 + if row == 0 { 0. } else { plaza };
             let col_w = w * 0.92 / cols as f32;
             p.rect_filled(r, 14., grass);
             let bank = |y: f32| w * (0.93 + 0.026 * (y * 0.016).sin());
@@ -353,13 +493,13 @@ pub fn show(
             };
             path(&[pt(center, 0.), pt(center, h)], 29.);
             for row in 0..n {
-                let y = 16. + row_h * (row as f32 + 0.59);
+                let y = row_top(row) + row_h * 0.59;
                 path(&[pt(col_w * 0.5, y), pt(w * 0.92 - col_w * 0.5, y)], 20.);
                 for x in [col_w * 0.5, w * 0.92 - col_w * 0.5] {
                     p.circle_filled(pt(x, y), 19., lane);
                 }
                 if row + 1 < n {
-                    let y = 16. + row_h * (row + 1) as f32;
+                    let y = row_top(row) + row_h + if row == 0 && plaza > 0. { 42. } else { 0. };
                     path(&[pt(0., y), pt(w, y)], 24.);
                     // Timber footbridge over the stream.
                     let span = w * 0.054;
@@ -417,7 +557,7 @@ pub fn show(
             }
             for k in 0..n * 6 {
                 let x = if k % 2 == 0 { 0.055 } else { 0.825 };
-                let y = 16. + row_h * ((k / 6) as f32 + 0.18 + 0.1 * ((k % 6) / 2) as f32);
+                let y = row_top(k / 6) + row_h * (0.18 + 0.1 * ((k % 6) / 2) as f32);
                 let x = w * x + ((k * 13 % 29) as f32 - 14.);
                 let pos = pt(x, y);
                 p.rect_filled(
@@ -445,10 +585,12 @@ pub fn show(
                     );
                 }
             }
+            let mut walkers = vec![];
+            let mut visible = HashMap::new();
             for (index, a) in agents.iter().enumerate() {
                 let id = field(a, "id", "");
                 let x = col_w * (index % cols) as f32 + col_w * 0.5;
-                let y = 16. + row_h * (index / cols) as f32;
+                let y = row_top(index / cols);
                 let size = (row_h - 59.).min(col_w * 0.75).min(216.);
                 let top = y + (row_h - size - 41.) * 0.5;
                 let region = Rect::from_center_size(pt(x, top + size * 0.5), Vec2::new(size, size));
@@ -462,12 +604,53 @@ pub fn show(
                     *selected = id.into();
                 }
                 let active = *selected == id;
-                let status = field(a, "status", "idle");
+                let on_team = collab::member(run, id);
+                let actor = run["actor"] == id;
+                let status = if on_team {
+                    if actor {
+                        "turn"
+                    } else if gathering(run, id) {
+                        s(run, "phase")
+                    } else {
+                        "team"
+                    }
+                } else {
+                    field(a, "status", "idle")
+                };
                 let index = crate::engine::rows(project, "agents")
                     .iter()
                     .position(|other| other["id"] == id)
                     .unwrap_or(index);
-                house(&p, region, index, status == "running", phase + index as f32);
+                let working = status == "running" || actor;
+                let (home, coat, scale) = house(&p, region, index, working, phase + index as f32);
+                let bob = if working {
+                    (phase + index as f32).sin() * 1.8
+                } else {
+                    0.
+                };
+                if on_team {
+                    let target = if let Some(slot) = gathered.iter().position(|other| *other == id)
+                    {
+                        let col = slot % 5;
+                        let count = (gathered.len() - slot / 5 * 5).min(5);
+                        let venue = if run["phase"] == "pod" {
+                            w * 0.75
+                        } else {
+                            center
+                        };
+                        pt(
+                            venue + (col as f32 - (count - 1) as f32 * 0.5) * 26.,
+                            row_top(0) + row_h + 96. + (slot / 5) as f32 * 36.,
+                        )
+                    } else {
+                        home
+                    };
+                    let pos = r.min + motion.walk(id, home - r.min, target - r.min, dt);
+                    visible.insert(id, pos);
+                    walkers.push((id, pos + Vec2::new(0., bob), coat, actor));
+                } else {
+                    resident(&p, home + Vec2::new(0., bob), coat, scale);
+                }
                 let bg = if active { TEAL } else { CREAM };
                 p.rect_filled(
                     sign.translate(Vec2::new(1., 3.)),
@@ -536,8 +719,52 @@ pub fn show(
                         "{} · {}\n{}",
                         field(a, "name", ""),
                         status,
-                        field(a, "task", "No current task")
+                        if on_team {
+                            collab::assignment(run, id)
+                        } else {
+                            field(a, "task", "No current task")
+                        }
                     ));
+            }
+            for (id, pos, coat, actor) in walkers {
+                let center = pos - Vec2::new(0., 5.);
+                let response = ui.interact(
+                    Rect::from_center_size(center, Vec2::new(24., 32.)),
+                    ui.id().with(("walker", id)),
+                    Sense::click(),
+                );
+                if response.clicked() {
+                    *selected = id.to_owned();
+                }
+                response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!(
+                        "{} · {}",
+                        collab::who(run, id),
+                        collab::assignment(run, id)
+                    ));
+                p.add(Shape::ellipse_filled(
+                    pos + Vec2::new(0., 11.),
+                    Vec2::new(10., 3.),
+                    Color32::from_black_alpha(45),
+                ));
+                if actor {
+                    p.circle_filled(
+                        pos - Vec2::new(0., 5.),
+                        17.,
+                        Color32::from_rgb(255, 222, 128),
+                    );
+                    p.circle_stroke(pos - Vec2::new(0., 5.), 17., Stroke::new(1.6_f32, INK));
+                }
+                resident(&p, pos, coat, 1.);
+            }
+            for (id, t) in &motion.flights {
+                if let Some(m) = rows(run, "mail").iter().find(|m| m["id"] == *id)
+                    && let (Some(from), Some(to)) =
+                        (visible.get(s(m, "from")), visible.get(s(m, "to")))
+                {
+                    envelope(&p, *from, *to, *t);
+                }
             }
         });
 }
@@ -605,6 +832,7 @@ fn landmark(ui: &mut egui::Ui, p: &egui::Painter, center: Pos2, mail: bool, sele
 }
 
 fn roster(ui: &mut egui::Ui, project: &Value, agents: &[&Value], selected: &mut String) {
+    let run = collab::current(project).unwrap_or(&Value::Null);
     let mut moved = false;
     if !ui.ctx().wants_keyboard_input() {
         let index = agents
@@ -634,9 +862,21 @@ fn roster(ui: &mut egui::Ui, project: &Value, agents: &[&Value], selected: &mut 
     );
     egui::ScrollArea::vertical().id_salt("ops").show(ui, |ui| {
         let width = ui.available_width();
+        if !run.is_null() {
+            collab::operations(ui, run, selected);
+        }
         for a in agents {
             let id = field(a, "id", "");
-            let status = field(a, "status", "idle");
+            let on_team = collab::member(run, id);
+            let status = if on_team {
+                if run["actor"] == id {
+                    "running"
+                } else {
+                    "team"
+                }
+            } else {
+                field(a, "status", "idle")
+            };
             let (r, response) = ui.allocate_exact_size(Vec2::new(width, 88.), Sense::click());
             if response.clicked() {
                 *selected = id.into();
@@ -678,24 +918,50 @@ fn roster(ui: &mut egui::Ui, project: &Value, agents: &[&Value], selected: &mut 
                 13.,
                 MUTED,
             );
-            text(
-                &p,
-                pt(14., 59.),
-                Align2::LEFT_TOP,
-                &format!(
-                    "{}   ·   {} queued",
-                    status,
-                    crate::engine::rows(a, "queue").len()
-                ),
-                12.,
-                TEAL,
-            );
-            let event = crate::engine::rows(project, "events")
-                .iter()
-                .find(|e| e["agent"] == id)
-                .map(|e| field(e, "text", ""))
-                .unwrap_or("No activity yet");
-            let task = field(a, "task", "No current task").replace(['\n', '\r'], " ");
+            let (state, task, detail, event) = if on_team {
+                let location = if gathering(run, id) {
+                    if run["phase"] == "meeting" {
+                        "Town center"
+                    } else {
+                        "Office pod"
+                    }
+                } else {
+                    "On team"
+                };
+                (
+                    if run["actor"] == id {
+                        "Taking a turn".into()
+                    } else {
+                        location.into()
+                    },
+                    collab::assignment(run, id),
+                    format!(
+                        "{} · {} · {}",
+                        collab::runtime(&run["brief"]),
+                        s(run, "phase"),
+                        location
+                    ),
+                    rows(run, "log")
+                        .iter()
+                        .rev()
+                        .find(|e| e["agent"] == id)
+                        .map(|e| s(e, "text"))
+                        .unwrap_or("Awaiting first turn"),
+                )
+            } else {
+                (
+                    format!("{}   ·   {} queued", status, rows(a, "queue").len()),
+                    field(a, "task", "No current task"),
+                    format!("{} / {}", field(a, "provider", ""), field(a, "model", "")),
+                    rows(project, "events")
+                        .iter()
+                        .find(|e| e["agent"] == id)
+                        .map(|e| s(e, "text"))
+                        .unwrap_or("No activity yet"),
+                )
+            };
+            text(&p, pt(14., 59.), Align2::LEFT_TOP, &state, 12., TEAL);
+            let task = task.replace(['\n', '\r'], " ");
             text(
                 &p,
                 pt(left, 10.),
@@ -708,10 +974,7 @@ fn roster(ui: &mut egui::Ui, project: &Value, agents: &[&Value], selected: &mut 
                 &p,
                 pt(left, 35.),
                 Align2::LEFT_TOP,
-                &short(
-                    &format!("{} / {}", field(a, "provider", ""), field(a, "model", "")),
-                    rest,
-                ),
+                &short(&detail, rest),
                 13.,
                 TEAL,
             );
@@ -719,13 +982,13 @@ fn roster(ui: &mut egui::Ui, project: &Value, agents: &[&Value], selected: &mut 
                 &p,
                 pt(left, 59.),
                 Align2::LEFT_TOP,
-                &short(event, rest),
+                &short(&event.replace(['\n', '\r'], " "), rest),
                 12.,
                 MUTED,
             );
             response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(task);
+                .on_hover_text(format!("{task}\n{detail}\n{event}"));
         }
     });
 }
@@ -743,5 +1006,52 @@ mod tests {
     #[test]
     fn short_text_preserves_unicode_boundaries() {
         assert_eq!(short("éclair", 4), "écl…");
+    }
+
+    #[test]
+    fn travel_follows_the_roster_and_freezes_with_mail_in_flight() {
+        let mut run = serde_json::json!({
+            "id":"run-1","chief":"Ada","phase":"meeting",
+            "meeting":{"required":["Ben","Cy"]},
+            "pod":{"integrator":"Cy","tasks":[{"agent":"Ben"}]},
+            "mail":[{"id":"a","status":"saved"}]
+        });
+        for id in ["Ada", "Ben", "Cy"] {
+            assert!(gathering(&run, id));
+        }
+        assert!(!gathering(&run, "Dee"));
+        let mut motion = Motion::default();
+        motion.tick(0., &run);
+        let dt = motion.tick(0.1, &run);
+        let home = Vec2::ZERO;
+        let center = Vec2::splat(100.);
+        let moving = motion.walk("Ben", home, center, dt);
+        assert!(moving.x > 0. && moving.x < 100.);
+        let frozen = motion.flights.clone();
+        assert_eq!(frozen.len(), 1);
+        motion.paused = true;
+        run["phase"] = serde_json::json!("pod");
+        assert!(!gathering(&run, "Ada"));
+        assert!(gathering(&run, "Ben") && gathering(&run, "Cy"));
+        run["mail"][0]["status"] = serde_json::json!("delivered");
+        let dt = motion.tick(10., &run);
+        let pod = Vec2::new(200., 100.);
+        assert_eq!(motion.walk("Ben", home, pod, dt), moving);
+        assert_eq!(motion.flights, frozen);
+        motion.paused = false;
+        for i in 1..=25 {
+            let dt = motion.tick(10. + i as f64 / 10., &run);
+            motion.walk("Ben", home, pod, dt);
+        }
+        assert_eq!(motion.positions["Ben"], pod);
+        assert!(motion.flights.is_empty());
+        run["mail"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"id":"b","replyTo":"a"}));
+        motion.tick(13., &run);
+        assert_eq!(motion.flights[0].0, "b");
+        motion.tick(14., &Value::Null);
+        assert!(motion.positions.is_empty() && motion.flights.is_empty());
     }
 }
