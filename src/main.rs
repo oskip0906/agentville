@@ -15,6 +15,9 @@ mod town;
 mod ui;
 mod workflow;
 
+#[allow(dead_code)]
+mod sandbox;
+
 use anyhow::{Context, Result};
 use companion::Companion;
 use eframe::egui;
