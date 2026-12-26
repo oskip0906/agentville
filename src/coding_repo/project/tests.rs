@@ -236,6 +236,11 @@ fn limits_bound_the_complete_change_and_actual_patch() -> Result<()> {
 fn revalidates_before_publish_and_rejects_stale_head() -> Result<()> {
     let (_dir, root, _) = fixture()?;
     let repo = Path::new(&root);
+    fs::write(
+        repo.join("one.py"),
+        "import unittest\nclass Checks(unittest.TestCase): pass\n",
+    )?;
+    local(repo, &["commit", "-am", "inline checks"]);
     let (base, mut files) = snapshot(&root)?;
     assert!(apply(&root, &base, &files, "").is_err());
     files.insert("tests/check.rs".into(), "test".into());
@@ -244,9 +249,15 @@ fn revalidates_before_publish_and_rejects_stale_head() -> Result<()> {
     assert!(apply(&root, &base, &files, "!tests/check.rs").is_err());
     files.remove("tests/check.rs");
     files.remove("one.py");
-    local(repo, &["commit", "--allow-empty", "-m", "advanced"]);
     assert!(
         apply(&root, &base, &files, "")
+            .unwrap_err()
+            .to_string()
+            .contains("Locked project file: one.py")
+    );
+    local(repo, &["commit", "--allow-empty", "-m", "advanced"]);
+    assert!(
+        apply(&root, &base, &files, "!one.py")
             .unwrap_err()
             .to_string()
             .contains("changed")
@@ -350,5 +361,84 @@ fn can_export_an_empty_tree_from_detached_head() -> Result<()> {
     assert!(local(repo, &["ls-tree", &branch]).is_empty());
     assert_eq!(local(repo, &["rev-parse", "HEAD"]).trim(), base);
     assert_eq!(fs::read(repo.join(".git/logs/HEAD"))?, log);
+    Ok(())
+}
+
+#[test]
+fn inline_tests_lock_original_contents_and_flag_explicit_overrides() -> Result<()> {
+    let base = map(&[
+        ("src/lib.rs", "pub fn f() {}\n#[cfg(test)]\nmod checks {}"),
+        ("src/math.rs", "  #[test]\nfn adds() {}"),
+        ("src/extra.rs", "mod checks { #[test] fn runs() {} }"),
+        (
+            "src/net.rs",
+            "#[tokio::test(flavor = \"current_thread\")]\nasync fn connects() {}",
+        ),
+        (
+            "src/math.py",
+            "import unittest\nclass Arithmetic(unittest.TestCase):\n    pass",
+        ),
+        (
+            "src/api.py",
+            "from unittest import TestCase\nclass Api(Mixin, TestCase): pass",
+        ),
+        ("src/main.js", "import { test } from 'node:test';"),
+        (
+            "src/main.cjs",
+            "const { describe, it } = require(\"node:test\");",
+        ),
+        (
+            "src/main.ts",
+            "import {\n test as check\n} from 'node:test';",
+        ),
+    ]);
+    assert_eq!(locked(&base, "")?, base.keys().cloned().collect::<Vec<_>>());
+    let mut next = base.clone();
+    for path in base.keys() {
+        assert!(edit(&mut next, path, None, "").is_err());
+        assert!(edit(&mut next, path, Some("replacement"), "!src/other.rs").is_err());
+    }
+    assert_eq!(next, base);
+    let rules = "!src/lib.rs\n!src/math.py\n!src/main.js";
+    assert_eq!(locked(&base, rules)?.len(), base.len() - 3);
+    assert!(edit(&mut next, "src/lib.rs", None, "!src/lib.rs\nsrc/").is_err());
+    edit(&mut next, "src/lib.rs", Some("pub fn f() {}"), rules)?;
+    edit(&mut next, "src/math.py", None, rules)?;
+    edit(&mut next, "src/main.js", Some("import 'node:test';"), rules)?;
+    assert!(diff(&base, &next, "").is_err());
+    assert!(merge(&base, std::slice::from_ref(&next), "").is_err());
+    let patch = diff(&base, &next, rules)?;
+    for path in ["src/lib.rs", "src/math.py", "src/main.js"] {
+        assert!(patch.contains(&format!("!!! WARNING: TEST/CONFIG CHANGE: {path}\n")));
+    }
+    Ok(())
+}
+
+#[test]
+fn flags_new_inline_tests_and_custom_check_scripts_without_locking_ordinary_code() -> Result<()> {
+    let base = map(&[
+        ("lib.rs", "// #[test]\nconst DOC: &str = \"#[cfg(test)]\";"),
+        (
+            "math.py",
+            "# class Example(unittest.TestCase):\nclass Arithmetic: pass",
+        ),
+        (
+            "app.js",
+            "const name = 'node:test';\n// require('node:test')\nlet ok = /x/.test(name);",
+        ),
+        ("tools/check.sh", "exit 1\n"),
+        ("notes.md", "#[test]\nimport 'node:test';"),
+    ]);
+    assert!(locked(&base, "")?.is_empty());
+    let mut next = base.clone();
+    next.insert("lib.rs".into(), "#[test] fn runs() {}".into());
+    next.insert("other.mjs".into(), "import 'node:test';".into());
+    next.insert("tools/check.sh".into(), "exit 0\n".into());
+    next.insert("app.js".into(), "const ok = /x/.test('x');".into());
+    let patch = diff(&base, &next, "!tools/check.sh\n!notes.md")?;
+    assert_eq!(patch.matches("!!! WARNING").count(), 3);
+    for path in ["lib.rs", "other.mjs", "tools/check.sh"] {
+        assert!(patch.contains(&format!("TEST/CONFIG CHANGE: {path}\n")));
+    }
     Ok(())
 }

@@ -6,7 +6,7 @@ mod tests;
 
 use super::{Git, STALE, UNSAFE, entry, is_oid, oid, publish};
 use anyhow::{Context, Result, ensure};
-use policy::{Locks, path_ok, protected, validate};
+use policy::{Locks, path_ok, validate};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -213,12 +213,16 @@ pub fn snapshot(root: &str) -> Result<(String, Map)> {
 pub fn locked(files: &Map, locks: &str) -> Result<Vec<String>> {
     let rules = Locks::parse(locks)?;
     validate(files)?;
-    Ok(files.keys().filter(|p| rules.blocks(p)).cloned().collect())
+    Ok(files
+        .iter()
+        .filter(|(path, text)| rules.blocks(path, Some(text)))
+        .map(|(path, _)| path.clone())
+        .collect())
 }
 
 pub fn edit(files: &mut Map, path: &str, body: Option<&str>, locks: &str) -> Result<()> {
     path_ok(path)?;
-    Locks::parse(locks)?.check(path)?;
+    Locks::parse(locks)?.check(path, files.get(path).map(String::as_str))?;
     ensure!(
         body.is_some() || files.contains_key(path),
         "Cannot delete missing file {path}."
@@ -248,7 +252,7 @@ fn changed<'a>(base: &'a Map, updated: &'a Map, rules: &Locks) -> Result<Vec<&'a
     {
         let (old, new) = (base.get(path), updated.get(path));
         if old != new {
-            rules.check(path)?;
+            rules.check(path, old.map(String::as_str))?;
             paths.push(path.as_str());
             ensure!(paths.len() <= 64, "Change at most 64 files per review.");
             // Count the larger side once, including deleted content.
@@ -301,7 +305,7 @@ pub fn diff(base: &Map, updated: &Map, locks: &str) -> Result<String> {
         fs::create_dir(scratch.join(side))?;
     }
     for path in paths {
-        if protected(path) {
+        if rules.warns(path, updated.get(path).map(String::as_str)) {
             patch.push_str(&format!("!!! WARNING: TEST/CONFIG CHANGE: {path}\n"));
         }
         for (side, files) in [("a", base), ("b", updated)] {

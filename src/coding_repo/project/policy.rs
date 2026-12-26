@@ -154,7 +154,52 @@ pub(super) fn validate(files: &Map) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn protected(path: &str) -> bool {
+// Match declarations in the relevant language, avoiding loose references
+// such as comments, quoted examples or calls to pattern.test().
+fn inline_tests(path: &str, text: &str) -> bool {
+    static RUST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?mx)
+            (?:^|[{};]) [\x20\t]* \#\s*!?\s*\[\s* (?:
+                cfg\s*\(\s*test\s*\)
+              | (?:[a-zA-Z_][a-zA-Z_0-9]*\s*::\s*)* test (?:\s*\([^)]*\))?
+            ) \s*\]
+        ",
+        )
+        .unwrap()
+    });
+    static PYTHON: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?mx)
+            ^[\x20\t]* class\s+\w+\s*\(\s* (?:[\w.]+\s*,\s*)*
+            (?:unittest\.(?:case\.)?)? (?:IsolatedAsyncio)?TestCase\s*[,)]
+        ",
+        )
+        .unwrap()
+    });
+    static NODE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?mx)
+            (?:^|;) [\x20\t]* (?:
+                (?:import|export)\s* (?:[\w$*{},\s]+\bfrom\s*)?
+              | (?:(?:const|let|var)\s*[\w$:{},\s]+\s*=\s*)?
+                (?:await\s+)? (?:require|import)\s*\(\s*
+            ) ['"]node:test['"]
+        "#,
+        )
+        .unwrap()
+    });
+    match path.rsplit_once('.').map(|(_, ext)| ext) {
+        Some("rs") => text.contains("test") && RUST.is_match(text),
+        Some("py" | "pyw") => text.contains("TestCase") && PYTHON.is_match(text),
+        Some("js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx") => {
+            text.contains("node:test") && NODE.is_match(text)
+        }
+        _ => false,
+    }
+}
+
+fn protected(path: &str) -> bool {
     let stem = path.rsplit('/').next().unwrap().split('.').next().unwrap();
     let lower = path.to_ascii_lowercase();
     let name = lower.rsplit('/').next().unwrap();
@@ -296,16 +341,23 @@ impl<'a> Locks<'a> {
         Ok(rules)
     }
 
-    pub(super) fn blocks(&self, path: &str) -> bool {
+    pub(super) fn blocks(&self, path: &str, original: Option<&str>) -> bool {
         self.deny.contains(path)
             || path
                 .match_indices('/')
                 .any(|(i, _)| self.deny.contains(&path[..=i]))
-            || (!self.allow.contains(path) && protected(path))
+            || (!self.allow.contains(path)
+                && (protected(path) || original.is_some_and(|s| inline_tests(path, s))))
     }
 
-    pub(super) fn check(&self, path: &str) -> Result<()> {
-        ensure!(!self.blocks(path), "Locked project file: {path}.");
+    pub(super) fn check(&self, path: &str, original: Option<&str>) -> Result<()> {
+        ensure!(!self.blocks(path, original), "Locked project file: {path}.");
         Ok(())
+    }
+
+    pub(super) fn warns(&self, path: &str, updated: Option<&str>) -> bool {
+        // Existing protected files require an explicit unlock, even for
+        // deletion. New inline tests are reviewable without a prior unlock.
+        self.allow.contains(path) || updated.is_some_and(|s| inline_tests(path, s))
     }
 }
