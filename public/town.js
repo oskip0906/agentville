@@ -28,10 +28,9 @@ function initial(name) {
 function countLabel(n, singular, plural = `${singular}s`) {
   return `${n} ${n === 1 ? singular : plural}`;
 }
-function makeButton(className, label, selected, callback) {
+function makeButton(className, selected, callback) {
   const button = el('button', className);
   button.type = 'button';
-  button.setAttribute('aria-label', label);
   if (selected) button.setAttribute('aria-current', 'true');
   button.addEventListener('click', callback);
   return button;
@@ -185,16 +184,12 @@ export function renderTown(container, project = {}, selectedId, onSelect = () =>
   const grid = el('div', 'town-house-grid');
   agents.forEach((agent, index) => {
     const status = statuses.has(agent.status) ? agent.status : 'unknown';
-    const button = makeButton(
-      'town-house',
-      `${agent.name || 'Unnamed agent'}, ${agent.role || 'agent'}, ${status}${agent.task ? `, ${agent.task}` : ''}`,
-      selectedId === agent.id,
-      () => onSelect(agent.id),
-    );
+    const button = makeButton('town-house', selectedId === agent.id, () => onSelect(agent.id));
     const count = mail.filter((m) => !m.read && m.to === agent.id).length;
     button.append(houseArt(agent, agent.color ?? index, count));
-    if (count)
-      button.setAttribute('aria-label', button.getAttribute('aria-label') + ', ' + count + ' unread');
+    // Let the visible caption supply the name, in the same order as on screen.
+    const description = [agent.task, count && count + ' unread'].filter(Boolean).join(', ');
+    if (description) button.setAttribute('aria-description', description);
     const caption = el('span', 'town-house-caption');
     add(
       caption,
@@ -220,11 +215,8 @@ export function renderTown(container, project = {}, selectedId, onSelect = () =>
   map.append(houses);
 
   const places = el('div', 'town-places');
-  const meeting = makeButton(
-    'town-place town-meeting',
-    `Town Center, ${countLabel(meetings.length, 'meeting')}`,
-    selectedId === 'meeting',
-    () => onSelect('meeting'),
+  const meeting = makeButton('town-place town-meeting', selectedId === 'meeting', () =>
+    onSelect('meeting'),
   );
   add(
     meeting,
@@ -239,12 +231,7 @@ export function renderTown(container, project = {}, selectedId, onSelect = () =>
         : 'The table is ready',
     ),
   );
-  const office = makeButton(
-    'town-place town-office',
-    `Office pods, ${countLabel(Math.min(pods.length, 2), 'active pod')}, ${countLabel(Math.max(0, pods.length - 2), 'queued')}`,
-    selectedId === 'pods',
-    () => onSelect('pods'),
-  );
+  const office = makeButton('town-place town-office', selectedId === 'pods', () => onSelect('pods'));
   add(
     office,
     el('span', 'town-place-kicker', 'Make things together'),
@@ -258,12 +245,7 @@ export function renderTown(container, project = {}, selectedId, onSelect = () =>
   );
   places.append(meeting, office);
   map.append(places);
-  const post = makeButton(
-    'town-post',
-    `Mail, ${countLabel(unread, 'unread message')}`,
-    selectedId === 'mail',
-    () => onSelect('mail'),
-  );
+  const post = makeButton('town-post', selectedId === 'mail', () => onSelect('mail'));
   add(
     post,
     mailArt(),

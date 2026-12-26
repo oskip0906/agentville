@@ -3,7 +3,8 @@
   --town-ink: #263e3b;
   --town-paper: #f8f1df;
   --town-teal: #397a70;
-  --town-red: #bd6048;
+  --town-red: #8b402c;
+  --town-muted: #435249;
   color: var(--town-ink);
   font-family: inherit;
   min-width: 0;
@@ -33,7 +34,7 @@
   text-transform: uppercase;
 }
 .town-eyebrow {
-  color: #a0523e;
+  color: var(--town-red);
   margin-bottom: 0.3rem !important;
 }
 .town-title {
@@ -44,7 +45,7 @@
   line-height: 1.05;
 }
 .town-heading-note {
-  color: #63746b;
+  color: var(--town-muted);
   font-size: 0.8rem;
   text-align: right;
 }
@@ -80,7 +81,7 @@
 }
 .town-section-label {
   margin: 0 0 0.3rem;
-  color: #6c7a69;
+  color: var(--town-muted);
   text-align: center;
 }
 .town-house-grid {
@@ -140,7 +141,7 @@
 .town-house-role {
   display: block;
   margin-top: 0.2rem;
-  color: #63746b;
+  color: var(--town-muted);
   font-size: 0.72rem;
   overflow-wrap: anywhere;
 }
@@ -211,7 +212,7 @@
   box-shadow: 0 5px 0 #b5c2ab;
 }
 .town-place-kicker {
-  color: #a0523e;
+  color: var(--town-red);
 }
 .town-place-art {
   display: block;
@@ -227,7 +228,7 @@
 .town-place-detail {
   max-width: 100%;
   margin-top: 0.25rem;
-  color: #596d61;
+  color: var(--town-muted);
   font-size: 0.75rem;
   line-height: 1.4;
   overflow-wrap: anywhere;
@@ -264,7 +265,7 @@
   font-weight: 750;
 }
 .town-post-detail {
-  color: #65746a;
+  color: var(--town-muted);
   font-size: 0.7rem;
 }
 .town-post-arrow {
@@ -275,7 +276,7 @@
 .town-empty {
   grid-column: 1 / -1;
   text-align: center;
-  color: #63746b;
+  color: var(--town-muted);
 }
 .town-shadow {
   fill: #bdc5ad;

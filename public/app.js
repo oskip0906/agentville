@@ -1,3 +1,4 @@
+import { Drafts } from './drafts.js';
 import { renderTown } from './town.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -20,28 +21,19 @@ const time = (value) => {
     ? ''
     : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 };
-const drafts = new Map();
-const draftKey = () => `${state.project?.id || 'new'}:${state.selected || 'home'}`;
-function saveDraft() {
-  const values = [...$('#inspector').querySelectorAll('form')].map((f) =>
-    [...f.elements]
-      .filter((el) => el.name)
-      .map((el) => ({ name: el.name, value: el.value, checked: el.checked, type: el.type })),
-  );
-  if (values.length) drafts.set(draftKey(), values);
-}
-function restoreDraft() {
-  const forms = $('#inspector').querySelectorAll('form');
-  (drafts.get(draftKey()) || []).forEach((fields, i) => {
-    const elements = forms[i]?.elements;
-    if (!elements) return;
-    fields.forEach((field, j) => {
-      const el = [...elements].filter((item) => item.name)[j];
-      if (!el || el.name !== field.name) return;
-      if (field.type === 'checkbox' || field.type === 'radio') el.checked = field.checked;
-      else el.value = field.value;
-    });
-  });
+const drafts = new Drafts();
+
+function showDraftStatus() {
+  const project = state.project?.id;
+  const agentDraft = drafts.has(project, state.selected, 'saveAgent');
+  const memoryDraft = drafts.has(project, 'settings', 'saveMemory');
+  const warning = $('#dispatch-warning');
+  if (warning) warning.hidden = !(agentDraft || memoryDraft);
+  for (const form of document.querySelectorAll('#inspector form[data-form]')) {
+    const changed = drafts.has(project, state.selected, form.dataset.form, form.dataset.id);
+    const marker = $('.draft-marker', form);
+    if (marker) marker.hidden = !changed;
+  }
 }
 const state = {
   projects: [],
@@ -52,7 +44,6 @@ const state = {
   filter: 'all',
   search: '',
   loading: false,
-  dirty: false,
   error: '',
 };
 const statusLabel = (status) =>
@@ -86,7 +77,7 @@ const field = (name, label, value = '', options = {}) =>
 const submit = (label, cls = 'primary') =>
   `<button class="button ${cls}" type="submit" ${disabled()}>${esc(label)}</button>`;
 const form = (type, inner, label) =>
-  `<form data-form="${type}">${inner}<div class="form-actions">${submit(label)}</div></form>`;
+  `<form data-form="${type}">${inner}<div class="form-actions"><small hidden class="draft-marker">Unsaved draft</small>${submit(label)}</div></form>`;
 
 let generation = 0;
 async function refresh() {
@@ -122,7 +113,8 @@ function apply(data) {
   state.error = '';
   render();
 }
-async function action(type, payload = {}) {
+async function action(type, payload = {}, submittedForm) {
+  const complete = submittedForm && drafts.submission(submittedForm);
   const projectId = state.project?.id;
   const panel = state.selected;
   if (!online() && type !== 'connect') {
@@ -142,15 +134,12 @@ async function action(type, payload = {}) {
     });
     const data = await response.json();
     if (!response.ok || data.error) throw new Error(data.error || 'Action failed');
+    complete?.();
     if (state.project?.id !== projectId) return false;
     generation++;
     if (state.selected !== panel) {
-      apply(data);
+      if (data.project.id === projectId) apply(data);
       return false;
-    }
-    if (!['stop', 'stopAll', 'connect', 'read', 'reconcile'].includes(type)) {
-      drafts.delete(draftKey());
-      state.dirty = false;
     }
     if (type === 'connect') state.selected = 'settings';
     if (type === 'createProject') {
@@ -160,8 +149,17 @@ async function action(type, payload = {}) {
       $('#filter').value = 'all';
     }
     apply(data);
-    if (!state.dirty) renderInspector();
-    announce(type === 'connect' ? 'Native discovery complete.' : 'Saved locally.');
+    renderInspector();
+    const notices = {
+      connect: 'Native discovery complete.',
+      run: 'Run requested with saved settings.',
+      queue: 'Queued locally for manual start.',
+      mail: 'Message delivered locally.',
+      bind: 'Project binding saved.',
+      saveMemory: 'Project memory saved.',
+      saveAgent: 'Resident settings saved.',
+    };
+    announce(notices[type] || 'Saved locally.');
     return true;
   } catch (error) {
     announce(error.message);
@@ -177,9 +175,7 @@ function announce(message) {
   }, 5000);
 }
 function select(id) {
-  if (state.dirty) saveDraft();
   state.selected = id || null;
-  state.dirty = false;
   render();
   renderInspector();
   $('#inspector').scrollTop = 0;
@@ -277,14 +273,9 @@ function render() {
     !['mail', 'meeting', 'pods', 'settings', 'new-agent'].includes(state.selected)
   ) {
     state.selected = null;
-    state.dirty = false;
     renderInspector();
   }
-  if (
-    !state.dirty &&
-    !inspector.contains(document.activeElement) &&
-    !inspector.querySelector('details[open]')
-  )
+  if (!inspector.contains(document.activeElement) && !inspector.querySelector('details[open]'))
     renderInspector();
   const live = $('#resident-state'),
     resident = selectedAgent();
@@ -372,6 +363,9 @@ function renderInspector() {
             : a.transport === 'mcp'
               ? 'MCP · Steer targets an active turn with confirmation. Stop requests interruption and checks the result. Review approvals and effects in T3.'
               : 'Live · Steer saves a priority item for manual start. Stop clears the local queue. Interrupt live work and review approvals in T3.'}
+        </p>
+        <p id="dispatch-warning" class="draft-warning" role="status" hidden>
+          Unsaved changes stay in this tab. Runs use the saved role, model and notes.
         </p>
         ${form(
           'dispatch',
@@ -563,7 +557,15 @@ function renderInspector() {
       </div>
       <button class="button quiet" data-action="connect">Connect to T3</button>`;
   $('#inspector-content').innerHTML = html;
-  restoreDraft();
+  for (const form of document.querySelectorAll('#inspector form[data-form]')) {
+    drafts.mount(form, p?.id, state.selected);
+    if (form.dataset.form === 'saveAgent') {
+      syncModels(form, false);
+      const details = form.closest('details');
+      if (details && drafts.has(p.id, state.selected, 'saveAgent')) details.open = true;
+    }
+  }
+  showDraftStatus();
 }
 function nameFor(id) {
   return id === 'human'
@@ -576,8 +578,6 @@ function agentForm(a = {}) {
   const providerNames = [{ id: 'sim', name: 'Simulation' }, ...providers.filter((p) => p.id !== 'sim')];
   if (!providerNames.some((item) => item.id === currentProvider))
     providerNames.push({ id: currentProvider, name: currentProvider + ' (reconnect)' });
-  const models = [...(providers.find((p) => p.id === currentProvider)?.models || [])];
-  if (currentProvider === 'sim') models.push('local');
   return form(
     'saveAgent',
     /* HTML */ `${field('name', 'Name', a.name, { required: true })}${field('role', 'Role', a.role, {
@@ -598,10 +598,7 @@ function agentForm(a = {}) {
           name="model"
           list="models"
           value="${esc(a.model || 'local')}"
-          ${currentProvider === 'sim' ? 'readonly' : ''}
-        /><datalist id="models">
-          ${models.map((m) => `<option value="${esc(m)}">`).join('')}
-        </datalist></label
+          ${currentProvider === 'sim' ? 'readonly' : ''} /><datalist id="models"></datalist></label
       >${field('instructions', 'Role instructions · Markdown', a.instructions, {
         area: true,
         required: true,
@@ -711,25 +708,35 @@ document.addEventListener('submit', async (event) => {
   }
   if (type === 'meeting' || type === 'pod') payload.members = data.getAll('members');
   if (type === 'decide') payload.id = f.dataset.id;
-  if (await action(actionType, payload)) {
-    if (type === 'saveAgent' && state.selected === 'new-agent') select(null);
-    else renderInspector();
+  if (await action(actionType, payload, f)) {
+    if (
+      type === 'saveAgent' &&
+      state.selected === 'new-agent' &&
+      !drafts.has(state.project.id, state.selected, 'saveAgent')
+    )
+      select(null);
   }
 });
-document.addEventListener('input', (event) => {
-  if (event.target.closest('#inspector')) state.dirty = true;
-});
-document.addEventListener('change', (event) => {
-  if (event.target.name !== 'provider') return;
-  const provider = event.target.value;
+function syncModels(form, reset) {
+  const provider = form.elements.provider.value;
   const models =
     provider === 'sim'
       ? ['local']
       : state.connection.providers.find((item) => item.id === provider)?.models || [];
-  $('#models').innerHTML = models.map((m) => `<option value="${esc(m)}">`).join('');
-  event.target.form.elements.model.readOnly = provider === 'sim';
-  event.target.form.elements.model.value = models[0] || '';
-});
+  $('#models', form).innerHTML = models.map((m) => `<option value="${esc(m)}">`).join('');
+  form.elements.model.readOnly = provider === 'sim';
+  if (reset) form.elements.model.value = models[0] || '';
+}
+
+function recordEdit(event) {
+  const form = event.target.closest('#inspector form[data-form]');
+  if (!form) return;
+  if (event.target.name === 'provider' && event.type === 'change') syncModels(form, true);
+  drafts.edit(form);
+  showDraftStatus();
+}
+document.addEventListener('input', recordEdit);
+document.addEventListener('change', recordEdit);
 $('#search').addEventListener('input', (event) => {
   state.search = event.target.value;
   render();
@@ -739,12 +746,10 @@ $('#filter').addEventListener('change', (event) => {
   render();
 });
 $('#project-select').addEventListener('change', async (event) => {
-  if (state.dirty) saveDraft();
   generation++;
   state.loading = false;
   state.project = { id: event.target.value };
   state.selected = null;
-  state.dirty = false;
   state.error = 'Switching project';
   state.search = '';
   $('#search').value = '';

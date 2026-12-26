@@ -10,7 +10,7 @@ import { Companion } from './companion.js';
 import { InputError, check } from './validation.js';
 
 const assets = new Map(
-  ['index.html', 'app.js', 'app.css', 'town.js', 'town.css'].map((name) => [
+  ['index.html', 'app.js', 'drafts.js', 'app.css', 'town.js', 'town.css'].map((name) => [
     name === 'index.html' ? '/' : '/' + name,
     {
       type: { js: 'text/javascript', css: 'text/css', html: 'text/html' }[name.split('.')[1]],

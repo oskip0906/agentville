@@ -33,7 +33,8 @@ test('only same-origin JSON POST is accepted and only app assets are served', as
   const html = await response.text();
   for (const [, path] of html.matchAll(/(?:href|src)="\.([^"]+)"/g))
     assert.equal((await fetch(root + path)).status, 200);
-  for (const path of ['/town.js', '/app.js']) assert.equal((await fetch(root + path)).status, 200);
+  for (const path of ['/town.js', '/app.js', '/drafts.js'])
+    assert.equal((await fetch(root + path)).status, 200);
   for (const path of ['/.env', '/src/server.js', '/town.sqlite', '/AGENTS.md', '/api/action'])
     assert.equal((await fetch(root + path)).status, 404);
   const api = root + '/api/action';
