@@ -35,16 +35,23 @@ fn fingerprint(project: &str, owner: &str, text: &str) -> String {
 }
 
 fn check_credentials(value: &str) -> Result<()> {
-    // Supplement the common team filter for structured provider responses,
-    // authorization headers, connection strings and common token formats.
+    // A heuristic shared by writes and recall. It can reject benign examples
+    // and cannot recognize every unlabelled, encoded or unfamiliar credential.
     static SECRET: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?ix)
-            (?:password|passwd|secret|api[\s_-]?key|token|authorization|cookie)["']?\s*(?:[:=]|\bis\b)\s*\S
+            # Match field suffixes so prefixes like AWS_, DB_ or client work.
+            (?:password|passwd|passphrase|pwd|(?:\b|[_-])pass|secret|token|authorization|cookie
+               |(?:api|private|secret|access|signing|encryption|account)[\s_-]?key(?:[\s_-]?id)?)
+               ["']?\s*(?:[:=]|->|→|\bis\b)\s*\S
+            |--(?:[a-z0-9]+[-_])*(?:pass(?:word|wd|phrase)?|pwd|secret|token|key(?:[-_]id)?|auth|cookie)
+               (?:\s+|=)\S
             |\bbearer\s+\S+|\bbasic\s+[\w+/]{8,}={1,2}
-            |://[^\s/]+:[^\s/]+@
+            |://[^\s/]+@
+            |[?&](?:auth|key|sig|signature|x-amz-credential|x-amz-signature|x-goog-signature)=\S
             |\b(?:AKIA|ASIA)[A-Z0-9]{16}\b
             |\beyJ[\w-]+\.[\w-]+\.[\w-]+
-            |\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AIza|glpat-)[\w-]{6,}
+            |\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AIza|glpat-|[sr]k_(?:live|test)_)[\w-]{6,}
+            |\b(?:npm_|hf_|pypi-|dop_v1_|SG\.)[\w-]{12,}
         "#).unwrap()
     });
     ensure!(
@@ -148,6 +155,11 @@ fn save(
         entry["expires"] = json!(now() + PRIVATE_TTL);
     }
     if let Some(old) = old {
+        ensure!(current(old, now()), "This memory has expired.");
+        // An edit retains the original attribution, even for legacy records.
+        if old["source"] != "manual" {
+            validate_source(s(old, "source"))?;
+        }
         entry["id"] = old["id"].clone();
         entry["source"] = old["source"].clone();
         entry["revision"] = json!(
@@ -214,7 +226,10 @@ pub(crate) fn action(p: &mut Value, c: &Value) -> Result<()> {
 fn terms(input: &str) -> HashSet<&str> {
     const COMMON: &[&str] = &[
         "the", "and", "for", "with", "from", "is", "to", "of", "in", "on", "it", "at", "an", "or",
-        "as", "what", "how", "we", "this",
+        "as", "this", "that", "we", "you", "our", "your", "which", "what", "who", "whose", "when",
+        "where", "why", "how", "should", "would", "could", "can", "will", "may", "might", "must",
+        "do", "does", "did", "are", "was", "were", "be", "been", "being", "have", "has", "had",
+        "use",
     ];
     input
         .split(|c: char| !c.is_alphanumeric() && c != '_')
@@ -384,6 +399,106 @@ mod tests {
         remember(&mut p, "", "fact", "release", "run:1")?;
         p["memories"][0]["text"] = json!("release password=sample");
         assert_eq!(retrieve(&p, "lead", "release", 900), json!([]));
+        Ok(())
+    }
+
+    #[test]
+    fn question_words_do_not_pull_in_unrelated_decisions() -> Result<()> {
+        let mut p = project();
+        remember(
+            &mut p,
+            "",
+            "decision",
+            "Users should take regular breaks",
+            "run:1",
+        )?;
+        remember(
+            &mut p,
+            "",
+            "fact",
+            "The database is SQLite in exclusive mode",
+            "run:2",
+        )?;
+        let result = retrieve(&p, "builder", "Which database should we use?", 900);
+        assert_eq!(result[0]["source"], "run:2");
+        assert_eq!(result.as_array().unwrap().len(), 1);
+        assert_eq!(
+            retrieve(&p, "builder", "What should we do?", 900),
+            json!([])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn block_credentials_on_write_and_recheck_legacy_project_records() -> Result<()> {
+        let mut p = project();
+        remember(&mut p, "", "fact", "Release process", "run:1")?;
+        let original = p.clone();
+        for sample in [
+            "AWS_SECRET_ACCESS_KEY=synthetic",
+            "AWS_ACCESS_KEY_ID=synthetic",
+            "SECRET_KEY='synthetic'",
+            "STRIPE_SECRET_KEY=synthetic",
+            "DB_PASS=synthetic",
+            "Server=db;User Id=sample;Pwd=synthetic;",
+            "passphrase: synthetic example",
+            r#"{"private_key": "synthetic"}"#,
+            r#"{"accessKeyId": "synthetic"}"#,
+            r#"{"secretAccessKey": "synthetic"}"#,
+            r#"{"clientSecret": "synthetic"}"#,
+            r#"{"refresh_token": "synthetic"}"#,
+            "sk_live_51syntheticexample",
+            "rk_test_51syntheticexample",
+            "npm_syntheticexample",
+            "hf_syntheticexample",
+            "redis://:synthetic@localhost:6379",
+            "redis://user:test#synthetic@localhost:6379",
+            "https://synthetic@example.invalid",
+            "https://example.invalid/?key=synthetic",
+            "https://example.invalid/?X-Amz-Signature=synthetic",
+            "password → synthetic",
+            "psql --password synthetic",
+            "tool --api-key synthetic",
+            "tool --access-token synthetic",
+            "tool --private-key synthetic",
+        ] {
+            let text = format!("Release {sample}");
+            assert!(
+                remember(&mut p, "", "fact", &text, "run:2").is_err(),
+                "{sample}"
+            );
+            let edit = json!({"type":"memorySave","owner":"","kind":"fact","text":text,
+                "id":p["memories"][0]["id"],"revision":1});
+            assert!(action(&mut p, &edit).is_err(), "{sample}");
+            assert_eq!(p, original);
+            let mut legacy = original.clone();
+            legacy["memories"][0]["text"] = json!(text);
+            assert_eq!(
+                retrieve(&legacy, "builder", "release", 900),
+                json!([]),
+                "{sample}"
+            );
+        }
+        assert!(remember(&mut p, "", "fact", "Release", "run:hf_syntheticexample").is_err());
+        p["memories"][0]["source"] = json!("run:hf_syntheticexample");
+        assert_eq!(retrieve(&p, "builder", "release", 900), json!([]));
+        let edit = json!({"type":"memorySave","owner":"","kind":"fact","text":"Release soon",
+            "id":p["memories"][0]["id"],"revision":1});
+        assert!(action(&mut p, &edit).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn expired_private_memory_cannot_be_revived_by_a_pending_edit() -> Result<()> {
+        let mut p = project();
+        remember(&mut p, "builder", "fact", "Release tomorrow", "run:1")?;
+        let edit = json!({"type":"memorySave","owner":"builder","kind":"fact",
+            "text":"Release today","id":p["memories"][0]["id"],"revision":1});
+        p["memories"][0]["expires"] = json!(now());
+        let expired = p.clone();
+        assert!(action(&mut p, &edit).is_err());
+        assert_eq!(p, expired);
+        assert_eq!(retrieve(&p, "builder", "release", 900), json!([]));
         Ok(())
     }
 

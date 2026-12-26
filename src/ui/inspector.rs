@@ -334,7 +334,7 @@ impl App {
         title(ui, "Facts and decisions");
         small(
             ui,
-            "Private entries are available only to you and the named agent. Automatic private entries expire after 30 days unless you edit them.",
+            "Only you and the named agent can use private entries. Automatic private entries expire after 30 days unless edited. Leave out credentials. Detection can miss them.",
         );
         ui.collapsing("Add a memory", |ui| {
             self.form(
@@ -354,7 +354,9 @@ impl App {
             small(ui, "No facts or decisions saved yet.");
             return;
         }
-        ui.collapsing(format!("Saved memories · {count}"), |ui| {
+        let saved = egui::CollapsingHeader::new(format!("Saved memories · {count}"))
+            .id_salt("saved-memories");
+        saved.show(ui, |ui| {
             for m in crate::memory::entries(p) {
                 ui.push_id(s(m, "id"), |ui| {
                     ui.separator();
