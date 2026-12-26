@@ -322,6 +322,83 @@ impl App {
         });
     }
 
+    fn memories(&mut self, ui: &mut Ui, p: &Value) {
+        let kinds = [
+            ("fact".into(), "Fact".into()),
+            ("decision".into(), "Decision".into()),
+        ];
+        let mut owners = vec![("".into(), "Shared with this project".into())];
+        for a in rows(p, "agents") {
+            owners.push((s(a, "id").into(), format!("Private · {}", s(a, "name"))));
+        }
+        title(ui, "Facts and decisions");
+        small(
+            ui,
+            "Only you and the named agent can use private entries. Automatic private entries expire after 30 days unless edited. Leave out credentials. Detection can miss them.",
+        );
+        ui.collapsing("Add a memory", |ui| {
+            self.form(
+                ui,
+                json!({"type":"memorySave","id":"","owner":"","kind":"fact","text":""}),
+                "Add memory",
+                |ui, f| {
+                    ui.label("Visibility");
+                    choice(ui, f, "owner", &owners);
+                    choice(ui, f, "kind", &kinds);
+                    field(ui, f, "text", "What should be remembered?", 3);
+                },
+            );
+        });
+        let count = crate::memory::entries(p).count();
+        if count == 0 {
+            small(ui, "No facts or decisions saved yet.");
+            return;
+        }
+        let saved = egui::CollapsingHeader::new(format!("Saved memories · {count}"))
+            .id_salt("saved-memories");
+        saved.show(ui, |ui| {
+            for m in crate::memory::entries(p) {
+                ui.push_id(s(m, "id"), |ui| {
+                    ui.separator();
+                    let owner = s(m, "owner");
+                    let visibility = if owner.is_empty() {
+                        "Project".to_owned()
+                    } else {
+                        format!("Private · {}", name(p, owner))
+                    };
+                    let kind = if m["kind"] == "decision" { "Decision" } else { "Fact" };
+                    ui.strong(format!("{kind} · {visibility}"));
+                    ui.label(s(m, "text"));
+                    let origin = match s(m, "source") {
+                        "manual" => "Added by you".to_owned(),
+                        step => format!("Run · {step}"),
+                    };
+                    let edited = if m["revision"] == 1 { "" } else { " · Edited by you" };
+                    small(ui, format!("{origin}{edited}\n{}", s(m, "at")));
+                    if owners.iter().any(|(id, _)| id == owner) {
+                        ui.collapsing("Edit memory", |ui| {
+                            self.form(ui, json!({"type":"memorySave","id":m["id"],"owner":owner,
+                                "revision":m["revision"],"kind":m["kind"],"text":m["text"]}),
+                                "Save changes", |ui, f| {
+                                    choice(ui, f, "kind", &kinds);
+                                    field(ui, f, "text", "Memory", 3);
+                                });
+                        });
+                    }
+                    if danger(ui, "Delete memory") {
+                        self.confirm(
+                            json!({"type":"memoryDelete","project":p["id"],"id":m["id"],
+                                "owner":owner,"revision":m["revision"]}),
+                            &self.key(&format!("memorySave/{}", s(m, "id"))),
+                            "Delete memory",
+                            format!("Remove this entry from future recall? Previously sent messages will stay unchanged.\n\n{visibility}\n{}", s(m, "text")),
+                        );
+                    }
+                });
+            }
+        });
+    }
+
     fn settings(&mut self, ui: &mut Ui, p: &Value, conn: &Value) {
         heading(ui, "Project settings");
         title(ui, "Shared memory");
@@ -331,6 +408,8 @@ impl App {
             "Save memory",
             |ui, f| field(ui, f, "memory", "", 4),
         );
+        ui.separator();
+        self.memories(ui, p);
         ui.separator();
         title(ui, "T3 connection");
         ui.label(s(conn, "detail"));

@@ -4,6 +4,8 @@ mod companion;
 mod engine;
 pub mod runtime;
 mod store;
+
+pub mod memory;
 mod team;
 #[cfg(test)]
 mod tests;

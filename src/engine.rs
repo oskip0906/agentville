@@ -281,6 +281,7 @@ impl Engine {
                 }
                 "stopWorkflow" | "takeOver" => workflow::control(&mut p, c)?,
                 "createProject" => p = create_project(&self.store, &label(s(c, "name"), 64)?)?,
+                "memorySave" | "memoryDelete" => crate::memory::action(&mut p, c)?,
                 "stopAll" => {
                     workflow::stop(&mut p, "Project stopped by user");
                     for i in 0..rows(&p, "agents").len() {
