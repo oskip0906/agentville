@@ -629,13 +629,12 @@ impl Engine {
                                     collaboration::block(&mut p, reason);
                                 }
                                 Ok(response) => {
-                                    if collaboration::accept(&mut p, &response, self.live.as_ref())
-                                        .is_err()
+                                    if let Err(error) =
+                                        collaboration::accept(&mut p, &response, self.live.as_ref())
                                     {
-                                        collaboration::block(
-                                            &mut p,
-                                            "Turn rejected · check action, limits and required evidence",
-                                        );
+                                        let reason =
+                                            collaboration::rejection(&p["workflow"], &error);
+                                        collaboration::block(&mut p, reason);
                                     }
                                 }
                             }

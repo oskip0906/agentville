@@ -20,6 +20,8 @@ mod tests;
 pub const MODEL: &str = "gpt-6-luna";
 const PROVIDER: &str = "agentville";
 const VERSION: &str = "0.180.0";
+const INVALID_BOARD: &str =
+    "Assignment rejected · supply one task per owner and select an owner ID as integrator.";
 const INVALID: &str = "Codex did not confirm an isolated text-only turn.";
 const CONFIG: &str = "Signed-in Codex requires a compatible configuration without overrides, hooks, or managed policy.";
 const INSTALL: &str = "Install Codex CLI 0.180.0 on PATH.";
@@ -41,6 +43,7 @@ pub fn failure(error: &anyhow::Error) -> &'static str {
         VERSION_ERROR,
         CONFIG,
         INVALID,
+        INVALID_BOARD,
         "Turn exceeds size limit.",
     ]
     .into_iter()

@@ -103,7 +103,8 @@ fn inspect(path: &str) -> Value {
     json!({"action":"inspect","queries":[{"kind":"list","query":"src/","start":1},{"kind":"search","query":"x + 0","start":1},{"kind":"read","query":path,"start":1}]})
 }
 
-fn exercise(suite: &Suite, conflict: bool, fail: bool) -> Result<()> {
+fn exercise(suite: &Suite, conflict: bool, fault: Option<(&str, &str)>) -> Result<()> {
+    let fail = fault.is_some();
     let (dir, mut e) = setup_repo(suite, suite.command, 19)?;
     let before = git(&dir, &["status", "--porcelain"]);
     let head = git(&dir, &["rev-parse", "HEAD"]);
@@ -132,6 +133,12 @@ fn exercise(suite: &Suite, conflict: bool, fail: bool) -> Result<()> {
         assert!(!packet.contains("uncommitted sentinel"));
         let input = &req["input"];
         assert_eq!(input["checks"], suite.command);
+        if matches!(s(input, "action"), "decide" | "replan") {
+            assert_eq!(
+                input["owners"],
+                json!({"owner1":input["team"][1]["id"],"owner2":input["team"][3]["id"]})
+            );
+        }
         assert_ne!(input["canSend"], true);
         let first = input["actor"] == input["team"][1]["id"];
         let initial = w["round"] == 1;
@@ -160,8 +167,8 @@ fn exercise(suite: &Suite, conflict: bool, fail: bool) -> Result<()> {
                 } else {
                     if !initial {
                         assert!(input["previousAttempt"].is_string());
-                        if fail {
-                            assert!(s(&input["results"][0], "actual").contains("AssertionError"));
+                        if let Some((_, expected)) = fault {
+                            assert!(s(&input["results"][0], "actual").contains(expected));
                         }
                         if conflict {
                             assert!(s(input, "lastFailure").contains(suite.source));
@@ -170,7 +177,7 @@ fn exercise(suite: &Suite, conflict: bool, fail: bool) -> Result<()> {
                     submit(
                         json!([edit(
                             suite.source,
-                            if fail && initial { "x * 3" } else { "x * 2" }
+                            fault.filter(|_| initial).map_or("x * 2", |(code, _)| code)
                         )]),
                         true,
                     )
@@ -217,8 +224,8 @@ fn exercise(suite: &Suite, conflict: bool, fail: bool) -> Result<()> {
                 if conflict {
                     assert!(s(input, "message").contains(suite.source));
                 }
-                if fail {
-                    assert!(s(&input["results"][0], "actual").contains("AssertionError"));
+                if let Some((_, expected)) = fault {
+                    assert!(s(&input["results"][0], "actual").contains(expected));
                 }
                 collaboration::fixture_reply(w, input)?
             }
@@ -288,17 +295,17 @@ fn exercise(suite: &Suite, conflict: bool, fail: bool) -> Result<()> {
 #[test]
 #[ignore = "requires Linux repository sandbox and stable Rust"]
 fn rust_candidate_retry_and_export() -> Result<()> {
-    exercise(&RUST, false, false)
+    exercise(&RUST, false, None)
 }
 #[test]
 #[ignore = "requires Linux repository sandbox and npm"]
 fn node_conflict_replan_and_export() -> Result<()> {
-    exercise(&NODE, true, false)
+    exercise(&NODE, true, None)
 }
 #[test]
 #[ignore = "requires Linux repository sandbox and Python"]
 fn python_failed_integration_replan_and_export() -> Result<()> {
-    exercise(&PYTHON, false, true)
+    exercise(&PYTHON, false, Some(("x * 3", "AssertionError")))
 }
 
 fn first_owner(e: &mut Engine) -> Result<Job> {
@@ -429,4 +436,102 @@ fn peer_mail_during_work_keeps_candidates_private() -> Result<()> {
         e.reply(job, Ok(signed_in_reply(reply)))?;
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires Linux repository sandbox"]
+fn invalid_board_reports_only_the_category_without_advancing() -> Result<()> {
+    let (_dir, mut e) = setup_repo(&PYTHON, PYTHON.command, 19)?;
+    loop {
+        let job = turn(&mut e)?;
+        let input = &request(&job)["input"];
+        let mut answer = collaboration::fixture_reply(&project(&e)["workflow"], input)?;
+        let decide = input["action"] == "decide";
+        if decide {
+            assert_eq!(
+                input["owners"],
+                json!({"owner1":input["team"][1]["id"],"owner2":input["team"][3]["id"]})
+            );
+            answer["tasks"][1]["agent"] = input["reviewer"].clone();
+            answer["decision"] = json!("private rejected board");
+        }
+        e.reply(job, Ok(signed_in_reply(answer)))?;
+        if decide {
+            break;
+        }
+    }
+    let p = project(&e);
+    let w = &p["workflow"];
+    assert_eq!(w["status"], "blocked");
+    assert!(s(&w["coding"], "message").contains("assign one task to each owner"));
+    assert_eq!(w["pod"]["tasks"], json!([]));
+    assert!(!p.to_string().contains("private rejected board"));
+    assert!(e.tick(now())?.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Linux repository sandbox"]
+fn source_identifiers_survive_browsing_edits_and_check_output() -> Result<()> {
+    const LEXER: Suite = Suite {
+        files: &[
+            ("src/math.py", "def double(x):\n    return x + 0\n"),
+            (
+                "src/lexer.py",
+                "def scan(items):\n    token = next_token(items)\n    return token\n",
+            ),
+            ("src/parser.rs", "struct Parser {\n    token: Token,\n}\n"),
+            ("tests/test_math.py", "pass\n"),
+        ],
+        ..PYTHON
+    };
+    let (_dir, mut e) = setup_repo(
+        &LEXER,
+        "python3 -c 'print(open(\"src/lexer.py\").read())'",
+        19,
+    )?;
+    let plan = turn(&mut e)?;
+    let inspect = json!({"action":"inspect","queries":[
+        {"kind":"read","query":"src/lexer.py","start":1},
+        {"kind":"read","query":"src/parser.rs","start":1},
+        {"kind":"search","query":"token = next_token(items)","start":1},
+        {"kind":"search","query":"token: Token","start":1}
+    ]});
+    e.reply(plan, Ok(signed_in_reply(inspect)))?;
+    let plan = turn(&mut e)?;
+    let input = &request(&plan)["input"];
+    for excerpt in rows(input, "excerpts") {
+        assert!(s(excerpt, "excerpt").contains("token"));
+    }
+    let answer = collaboration::fixture_reply(&project(&e)["workflow"], input)?;
+    e.reply(plan, Ok(signed_in_reply(answer)))?;
+    let job = first_owner(&mut e)?;
+    let answer = submit(
+        json!([{"op":"edit","path":"src/lexer.py","before":"token = next_token(items)","after":"token = next_token(iter(items))"}]),
+        false,
+    );
+    e.reply(job, Ok(signed_in_reply(answer)))?;
+    let check = turn(&mut e)?;
+    let result = check.execute(&e.client)?;
+    e.reply(check, Ok(result))?;
+    let job = turn(&mut e)?;
+    let result = &request(&job)["input"]["pod"]["tasks"][0]["results"][0];
+    assert_eq!(result["exit"], 0);
+    assert!(s(result, "actual").contains("token = next_token(iter(items))"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Linux repository sandbox, Python and npm"]
+fn local_import_errors_reach_review_and_replan() -> Result<()> {
+    exercise(
+        &PYTHON,
+        false,
+        Some(("__import__('src.helpers').twice(x)", "No module named")),
+    )?;
+    exercise(
+        &NODE,
+        false,
+        Some(("require('./helpers').twice(x)", "Cannot find module")),
+    )
 }

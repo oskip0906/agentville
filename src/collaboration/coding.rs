@@ -376,7 +376,7 @@ impl Verification {
         );
         if self.deps.is_some() {
             if self.owner.is_none()
-                && let Some(issue) = repository::missing_dependency(results)
+                && let Some(issue) = repository::missing_dependency(results, &self.files)
             {
                 super::block(p, &issue);
                 return Ok(());

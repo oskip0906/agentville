@@ -437,22 +437,50 @@ fn send(w: &mut Value, from: &Value, to: &Value, body: String, reply_to: &Value)
     )
 }
 
+// Never put rejected model text or an arbitrary error chain into the workspace.
+#[derive(Debug)]
+struct AssignmentIssue(&'static str);
+
+impl std::fmt::Display for AssignmentIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+pub fn rejection(w: &Value, error: &anyhow::Error) -> &'static str {
+    if repository::enabled(w)
+        && let Some(issue) = error.downcast_ref::<AssignmentIssue>()
+    {
+        return issue.0;
+    }
+    "Turn rejected · check action, limits and required evidence"
+}
+
+const ASSIGN_TEXT: AssignmentIssue = AssignmentIssue(
+    "Assignment rejected · use nonempty decision, goal and tasks of at most 500 characters each, without credentials.",
+);
+const ASSIGN_OWNERS: AssignmentIssue = AssignmentIssue(
+    "Assignment rejected · assign one task to each owner, excluding the Chief and reviewer.",
+);
+
 fn board(w: &Value, r: &Value) -> Result<Value> {
-    exact(r, &["action", "decision", "goal", "tasks", "integrator"])?;
+    exact(r, &["action", "decision", "goal", "tasks", "integrator"]).context(ASSIGN_OWNERS)?;
     let tasks = rows(r, "tasks");
-    ensure!((2..=3).contains(&tasks.len()), "Require separate outputs.");
+    ensure!((2..=3).contains(&tasks.len()), ASSIGN_OWNERS);
     let mut assigned: Vec<Value> = vec![];
     for task in tasks {
-        exact(task, &["agent", "task"])?;
+        exact(task, &["agent", "task"]).context(ASSIGN_OWNERS)?;
         let id = &task["agent"];
-        let description = text(task, "task", 500)?;
+        let description = text(task, "task", 500).context(ASSIGN_TEXT)?;
         ensure!(
             rows(&w["brief"], "members").contains(id)
                 && *id != w["reviewer"]
-                && !assigned
-                    .iter()
-                    .any(|t| t["agent"] == *id || t["task"] == description),
-            "Invalid pod assignment."
+                && !assigned.iter().any(|t| t["agent"] == *id),
+            ASSIGN_OWNERS
+        );
+        ensure!(
+            !assigned.iter().any(|t| t["task"] == description),
+            AssignmentIssue("Assignment rejected · give each owner a distinct task.")
         );
         assigned.push(json!({"agent":id,"task":description,"artifact":""}));
     }
@@ -460,7 +488,7 @@ fn board(w: &Value, r: &Value) -> Result<Value> {
         ensure!(
             assigned.len() + 2 == rows(&w["brief"], "members").len()
                 && assigned.iter().all(|t| t["agent"] != w["chief"]),
-            "Assign all distinct owners except Chief and reviewer."
+            ASSIGN_OWNERS
         );
     } else if !w["coding"].is_null() {
         ensure!(
@@ -473,10 +501,10 @@ fn board(w: &Value, r: &Value) -> Result<Value> {
     }
     ensure!(
         r["integrator"] != w["chief"] && assigned.iter().any(|t| t["agent"] == r["integrator"]),
-        "Invalid integrator."
+        AssignmentIssue("Assignment rejected · select one assigned owner as integrator.")
     );
     Ok(
-        json!({"goal":text(r,"goal",500)?,"integrator":r["integrator"],"tasks":assigned,"result":""}),
+        json!({"goal":text(r,"goal",500).context(ASSIGN_TEXT)?,"integrator":r["integrator"],"tasks":assigned,"result":""}),
     )
 }
 
@@ -568,7 +596,7 @@ fn apply(w: &mut Value, step: Step, r: &Value, live: Option<&LiveRun>) -> Result
             "Sender received the private reply"
         }
         Step::Decide | Step::Replan => {
-            let decision = json!(text(r, "decision", 500)?);
+            let decision = json!(text(r, "decision", 500).context(ASSIGN_TEXT)?);
             let next = board(w, r)?;
             if step == Step::Decide {
                 ensure!(

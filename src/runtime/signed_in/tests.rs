@@ -842,3 +842,64 @@ fn repository_queries_and_edits_are_closed_records_only() {
         assert_eq!(result.is_ok(), valid, "{answer}");
     }
 }
+
+#[test]
+fn repository_decisions_bind_each_active_owner_exactly_once() -> Result<()> {
+    let uuid = || json!(uuid::Uuid::new_v4().to_string());
+    for (action, n) in [("decide", 2), ("replan", 3)] {
+        let mut req = request();
+        let mut owners = json!({});
+        let mut tasks = json!({});
+        let mut expected = vec![];
+        for i in 1..=n {
+            let slot = format!("owner{i}");
+            owners[&slot] = uuid();
+            tasks[&slot] = json!(format!("Fix src/file{i}"));
+            expected.push(json!({"agent":owners[&slot],"task":tasks[&slot]}));
+        }
+        req["input"] = json!({"repository":true,"action":action,"chief":uuid(),"reviewer":uuid(),"owners":owners});
+        let record = json!({"action":action,"decision":"Split","goal":"Repair","integrator":owners["owner2"],"tasks":tasks});
+        let exchange = |record: &Value| {
+            exchange_for(&req, |msgs| {
+                set_answer(msgs, &json!({"record":record}).to_string())
+            })
+        };
+        let (result, sent) = exchange(&record);
+        let fields =
+            &sent[7]["params"]["outputSchema"]["properties"]["record"]["anyOf"][0]["properties"];
+        assert_eq!(
+            fields["tasks"]["required"],
+            json!(owners.as_object().unwrap().keys().collect::<Vec<_>>())
+        );
+        assert_eq!(fields["tasks"]["additionalProperties"], false);
+        assert_eq!(
+            fields["integrator"]["enum"],
+            json!(owners.as_object().unwrap().values().collect::<Vec<_>>())
+        );
+        let answer = &result?["answer"];
+        assert_eq!(answer["tasks"], json!(expected));
+        assert_eq!(answer["integrator"], owners["owner2"]);
+        for bad in [
+            uuid(),
+            req["input"]["chief"].clone(),
+            req["input"]["reviewer"].clone(),
+            json!("owner2"),
+        ] {
+            let mut invalid = record.clone();
+            invalid["integrator"] = bad;
+            assert_eq!(failure(&exchange(&invalid).0.unwrap_err()), INVALID_BOARD);
+        }
+        let mut invalid = record.clone();
+        invalid["tasks"].as_object_mut().unwrap().remove("owner1");
+        assert!(exchange(&invalid).0.is_err());
+        invalid["tasks"]["owner4"] = json!("Unassigned");
+        assert!(exchange(&invalid).0.is_err());
+        for alternate in [
+            json!({"action":"inspect","queries":[{"kind":"list","query":"","start":1}]}),
+            json!({"action":"blocked"}),
+        ] {
+            assert_eq!(exchange(&alternate).0?["answer"], alternate);
+        }
+    }
+    Ok(())
+}

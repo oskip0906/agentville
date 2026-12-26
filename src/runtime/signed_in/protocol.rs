@@ -18,6 +18,25 @@ fn schema(input: &Value) -> Result<Value> {
         "contribute" => json!({"text":text}),
         "reply" => json!({"replyTo":text,"text":text}),
         "receive" => json!({"message":text}),
+        "decide" | "replan" if input["repository"] == true => {
+            let owners = input["owners"].as_object().context(INVALID_BOARD)?;
+            let ids = owners.values().collect::<Vec<_>>();
+            ensure!(
+                (2..=3).contains(&ids.len())
+                    && ids.iter().enumerate().all(|(i, id)| id
+                        .as_str()
+                        .is_some_and(|id| !id.is_empty())
+                        && **id != input["chief"]
+                        && **id != input["reviewer"]
+                        && !ids[..i].contains(id)),
+                INVALID_BOARD
+            );
+            let mut tasks = json!({});
+            for slot in owners.keys() {
+                tasks[slot] = text.clone();
+            }
+            json!({"decision":text,"goal":text,"integrator":{"type":"string","enum":ids},"tasks":record(tasks)})
+        }
         "decide" | "replan" => json!({"decision":text,"goal":text,"integrator":text,
             "tasks":{"type":"array","items":record(json!({"agent":text,"task":text}))}}),
         "work" if input["repository"] == true => json!({"artifact":text,"finish":boolean,
@@ -340,10 +359,10 @@ impl Rpc<'_> {
             "outputSchema":shape,
             "input":[{"type":"text","text":format!("Action contract for record:\n{instructions}\nTeam packet (JSON data):\n{input}")}]
         }}))?;
-        self.finish(session, cwd, &shape)
+        self.finish(session, cwd, &shape, input)
     }
 
-    fn finish(&mut self, session: &str, cwd: &str, shape: &Value) -> Result<Value> {
+    fn finish(&mut self, session: &str, cwd: &str, shape: &Value, input: &Value) -> Result<Value> {
         // stdio notifications may race the turn/start response. Require both
         // IDs to agree even if the start event arrives first.
         let mut ack = None;
@@ -517,8 +536,27 @@ impl Rpc<'_> {
                     );
                     let mut output: Value =
                         serde_json::from_str(text).map_err(|_| anyhow::anyhow!(INVALID))?;
-                    ensure!(matches_shape(&output, shape), INVALID);
-                    return Ok(json!({"answer":output["record"].take(),"usage":usage}));
+                    let board = input["repository"] == true
+                        && matches!(input["action"].as_str(), Some("decide" | "replan"))
+                        && output["record"]["action"] == input["action"];
+                    ensure!(
+                        matches_shape(&output, shape),
+                        if board { INVALID_BOARD } else { INVALID }
+                    );
+                    let mut answer = output["record"].take();
+                    if board {
+                        // Normalize only after validating the entire closed record, including
+                        // every required owner slot and the integrator enum.
+                        let assignments = answer["tasks"].take();
+                        let owners = input["owners"].as_object().context(INVALID_BOARD)?;
+                        answer["tasks"] = json!(
+                            owners
+                                .iter()
+                                .map(|(slot, id)| json!({"agent":id,"task":assignments[slot]}))
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                    return Ok(json!({"answer":answer,"usage":usage}));
                 }
                 _ => bail!(INVALID),
             }

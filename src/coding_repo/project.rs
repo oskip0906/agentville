@@ -6,6 +6,7 @@ mod tests;
 
 use super::{Git, STALE, UNSAFE, entry, is_oid, oid, publish};
 use anyhow::{Context, Result, ensure};
+pub(crate) use policy::secret;
 use policy::{Locks, path_ok, validate};
 use std::{
     collections::{BTreeMap, BTreeSet},
