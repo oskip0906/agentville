@@ -1,6 +1,7 @@
 //! A serial workflow reserves one turn and its entire team. Queue calculations
 //! stay local. Collaboration goes through the separate turn coordinator.
 use crate::{
+    collaboration::coding,
     engine::{rows, s},
     team::{busy, clean, event, members},
 };
@@ -103,6 +104,10 @@ pub fn save(p: &mut Value, c: &Value) -> Result<()> {
         c["revision"] == p["brief"]["revision"],
         "Brief changed. Review it again."
     );
+    ensure!(
+        !coding::pending_result(&p["workflow"]),
+        "Apply or discard the pending coding result first."
+    );
     let team = roster(p, c)?;
     let mut brief = fields(c)?;
     brief["revision"] = json!(
@@ -114,6 +119,9 @@ pub fn save(p: &mut Value, c: &Value) -> Result<()> {
     );
     brief["team"] = json!(team);
     brief["members"] = json!(team.iter().map(|a| &a["id"]).collect::<Vec<_>>());
+    if !c["coding"].is_null() {
+        brief["coding"] = coding::snapshot(c)?;
+    }
     p["brief"] = brief;
     event(p, "Shared brief and team saved · project open", "");
     Ok(())
@@ -159,6 +167,10 @@ pub fn start(p: &mut Value, c: &Value) -> Result<()> {
             && c["previous"] == p["workflow"]["id"],
         "Review the latest saved brief and run before starting."
     );
+    ensure!(
+        !coding::pending_result(&p["workflow"]),
+        "Apply or discard the pending coding result first."
+    );
     fields(b)?;
     ensure!(
         b["mode"] == "queue" || collaborative(b),
@@ -173,6 +185,9 @@ pub fn start(p: &mut Value, c: &Value) -> Result<()> {
     });
     if collaborative(b) {
         crate::collaboration::initialize(&mut run);
+    }
+    if !b["coding"].is_null() {
+        coding::initialize(&mut run)?;
     }
     if !p["workflow"].is_null() {
         let mut history = rows(p, "history").to_vec();

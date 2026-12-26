@@ -1,12 +1,12 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-#[allow(dead_code)]
 mod coding_repo;
 mod collaboration;
 mod companion;
 mod engine;
 pub mod memory;
 pub mod runtime;
+mod sandbox;
 mod store;
 mod team;
 #[cfg(test)]
@@ -14,9 +14,6 @@ mod tests;
 mod town;
 mod ui;
 mod workflow;
-
-#[allow(dead_code)]
-mod sandbox;
 
 use anyhow::{Context, Result};
 use companion::Companion;

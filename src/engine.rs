@@ -1,5 +1,6 @@
 //! The database has a single owner. Each network effect starts only after its
 //! intent commits. Replies must still match the resident, attempt and phase.
+use crate::collaboration::coding;
 use crate::companion::{Companion, available};
 use crate::store::Store;
 use crate::team::{busy, clean, create_project, edit_team, event, label};
@@ -9,7 +10,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -92,6 +93,7 @@ fn report(p: &mut Value, i: usize, status: &str, msg: &str) {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Collaborate(Box<Value>),
+    Verify(Box<coding::Verification>),
     Check(String),
     Deliver(String),
     Poll,
@@ -115,23 +117,41 @@ impl Job {
             target: s(p, "t3Project").into(),
             agent: p["agents"][i].clone(),
             flight: Arc::new(Flight {
-                live: matches!(&effect, Effect::Collaborate(request) if workflow::live(request)),
+                live: matches!(&effect, Effect::Verify(_))
+                    || matches!(&effect, Effect::Collaborate(request) if workflow::live(request)),
                 cancel: Arc::default(),
                 claimed: AtomicBool::default(),
+                verification: OnceLock::new(),
             }),
             effect,
         }
     }
+    fn workflow_id(&self) -> Option<&str> {
+        match &self.effect {
+            Effect::Collaborate(request) => Some(s(&request["input"], "run")),
+            Effect::Verify(check) => Some(&check.run),
+            _ => None,
+        }
+    }
+
     pub fn execute(&self, client: &Companion) -> Result<Value> {
         let a = &self.agent;
+        if self.workflow_id().is_some() {
+            ensure!(!self.flight.cancel.load(Ordering::Acquire), "Cancelled.");
+            ensure!(
+                !self.flight.claimed.swap(true, Ordering::AcqRel),
+                "Turn already dispatched."
+            );
+        }
         match &self.effect {
-            Effect::Collaborate(request) => {
-                ensure!(!self.flight.cancel.load(Ordering::Acquire), "Cancelled.");
-                ensure!(
-                    !self.flight.claimed.swap(true, Ordering::AcqRel),
-                    "Turn already dispatched."
-                );
-                runtime::invoke(request, &self.flight.cancel)
+            Effect::Collaborate(request) => runtime::invoke(request, &self.flight.cancel),
+            Effect::Verify(check) => {
+                let result = check.execute(&self.flight.cancel)?;
+                self.flight
+                    .verification
+                    .set(digest(&result.to_string()))
+                    .map_err(|_| anyhow!("Check already executed."))?;
+                Ok(result)
             }
             Effect::Check(_) | Effect::CheckSteer(..) | Effect::Poll | Effect::Reconcile => {
                 client.inspect(&self.target, a)
@@ -155,6 +175,8 @@ impl Job {
 struct Flight {
     cancel: Arc<AtomicBool>,
     claimed: AtomicBool,
+    // Only a completed local sandbox job can supply verification evidence.
+    verification: OnceLock<String>,
     live: bool,
 }
 
@@ -268,15 +290,15 @@ impl Engine {
             }
         }
         collaboration::recall::project_settings(&mut p);
+        coding::project_controls(&mut p);
         p["collaboration"] = json!({"available":true,"codex":self.configured,"model":self.model});
         let connection = self.client.connection(s(&p, "t3Project"));
         Ok(json!({"projects":projects,"project":p,"connection":connection}))
     }
     fn track(&mut self, jobs: &[Job]) {
         for j in jobs {
-            if let Effect::Collaborate(request) = &j.effect {
-                self.flights
-                    .insert(s(&request["input"], "run").into(), j.flight.clone());
+            if let Some(run) = j.workflow_id() {
+                self.flights.insert(run.into(), j.flight.clone());
                 continue;
             }
             self.pending.insert((
@@ -297,6 +319,7 @@ impl Engine {
         let mut jobs = Vec::new();
         let mut stopped = None;
         let mut authorized = None;
+        let mut export = None;
         let project = self.store.transaction(|| {
             if let Some(prior) = self.store.receipt(id)? {
                 ensure!(prior["hash"] == hash, "Command ID already used.");
@@ -318,6 +341,14 @@ impl Engine {
                 );
             }
             match kind {
+                "applyCoding" | "discardCoding" => {
+                    if kind == "applyCoding" {
+                        for member in rows(&p["brief"], "team") {
+                            self.role(&p, s(member, "id"))?;
+                        }
+                    }
+                    export = coding::control(&mut p, c)?;
+                }
                 "saveBrief" => {
                     workflow::save(&mut p, c)?;
                     if workflow::collaborative(&p["brief"]) {
@@ -355,7 +386,9 @@ impl Engine {
                                 );
                                 &self.model
                             };
-                            authorized = Some(collaboration::LiveRun::authorize(&mut p, c, model)?);
+                            let mut auth = collaboration::LiveRun::authorize(&mut p, c, model)?;
+                            auth.checkpoint(&p["workflow"]);
+                            authorized = Some(auth);
                         } else {
                             p["workflow"]["model"] = json!("scripted");
                         }
@@ -408,6 +441,11 @@ impl Engine {
             self.store.record(id, &hash, s(&p, "id"))?;
             Ok(s(&p, "id").into())
         })?;
+        if let Some(export) = export {
+            let mut p = self.store.get(&project)?;
+            export.execute(&mut p)?;
+            self.store.put(&p)?;
+        }
         if let Some(run) = stopped {
             self.cancel(&run);
         }
@@ -545,9 +583,7 @@ impl Engine {
     }
 
     pub fn reply(&mut self, j: Job, result: Result<Value>) -> Result<Vec<Job>> {
-        if let Effect::Collaborate(request) = &j.effect {
-            let input = &request["input"];
-            let run = s(input, "run");
+        if let Some(run) = j.workflow_id() {
             if !self
                 .flights
                 .get(run)
@@ -558,32 +594,57 @@ impl Engine {
             if !j.flight.cancel.load(Ordering::Acquire) {
                 let mut p = self.store.get(&j.project)?;
                 let w = &p["workflow"];
-                if workflow::active(&p)
-                    && w["id"] == run
-                    && w["turn"] == input["turn"]
-                    && w["actor"] == input["actor"]
-                {
-                    match result {
-                        Err(error) => {
-                            let reason = if request["mode"] == "chatgpt" {
-                                runtime::signed_in::failure(&error)
-                            } else {
-                                "Runtime failed or timed out · no automatic retry"
-                            };
-                            collaboration::block(&mut p, reason);
-                        }
-                        Ok(response) => {
-                            if collaboration::accept(&mut p, &response, self.live.as_ref()).is_err()
+                if workflow::active(&p) && w["id"] == run {
+                    match &j.effect {
+                        Effect::Verify(check) => {
+                            if result
+                                .and_then(|v| {
+                                    ensure!(
+                                        j.flight.verification.get()
+                                            == Some(&digest(&v.to_string())),
+                                        "Unverified results."
+                                    );
+                                    check.accept(&mut p, self.live.as_ref(), v)
+                                })
+                                .is_err()
                             {
                                 collaboration::block(
                                     &mut p,
-                                    "Turn rejected · check action, limits and required evidence",
+                                    "Sandbox verification failed or expired · project open",
                                 );
                             }
                         }
+                        Effect::Collaborate(request)
+                            if w["turn"] == request["input"]["turn"]
+                                && w["actor"] == request["input"]["actor"] =>
+                        {
+                            match result {
+                                Err(error) => {
+                                    let reason = if request["mode"] == "chatgpt" {
+                                        runtime::signed_in::failure(&error)
+                                    } else {
+                                        "Runtime failed or timed out · no automatic retry"
+                                    };
+                                    collaboration::block(&mut p, reason);
+                                }
+                                Ok(response) => {
+                                    if collaboration::accept(&mut p, &response, self.live.as_ref())
+                                        .is_err()
+                                    {
+                                        collaboration::block(
+                                            &mut p,
+                                            "Turn rejected · check action, limits and required evidence",
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        _ => collaboration::block(&mut p, "Stale workflow reply · project open"),
                     }
                     if !workflow::active(&p) {
                         self.cancel(run);
+                    } else if let Some(auth) = self.live.as_mut().filter(|a| a.id == run) {
+                        auth.checkpoint(&p["workflow"]);
                     }
                     self.store.put(&p)?;
                 }
@@ -741,7 +802,9 @@ impl Engine {
                         }
                     }
                     Effect::Poll => monitor(&mut p, i, &r),
-                    Effect::Reconcile | Effect::Collaborate(_) => unreachable!(),
+                    Effect::Reconcile | Effect::Collaborate(_) | Effect::Verify(_) => {
+                        unreachable!()
+                    }
                 }
             }
             self.store.put(&p)
@@ -756,6 +819,13 @@ impl Engine {
         workflow::check_team(p)?;
         let actor = s(w, "actor");
         let role = self.role(p, actor)?;
+        if let Some(check) = coding::Verification::pending(p, self.live.as_ref())? {
+            return Ok(Job::new(
+                p,
+                index(p, actor)?,
+                Effect::Verify(Box::new(check)),
+            ));
+        }
         let request = collaboration::request(p, &role, self.live.as_ref())?;
         Ok(Job::new(
             p,
@@ -781,13 +851,16 @@ impl Engine {
                         Ok(job) => {
                             // Reserve before handing the job to the runtime. Failed,
                             // cancelled and rejected requests still use a turn.
-                            if workflow::live(&p["brief"]) {
+                            if workflow::live(&p["brief"])
+                                && matches!(job.effect, Effect::Collaborate(_))
+                            {
                                 let auth = self
                                     .live
                                     .as_mut()
                                     .ok_or_else(|| anyhow!("Missing run authorization."))?;
                                 auth.dispatched += 1;
                                 p["workflow"]["dispatched"] = json!(auth.dispatched);
+                                auth.checkpoint(&p["workflow"]);
                             } else {
                                 changed = false;
                             }
