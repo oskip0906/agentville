@@ -3,6 +3,8 @@
 mod companion;
 mod engine;
 mod store;
+
+pub mod memory;
 mod team;
 #[cfg(test)]
 mod tests;
