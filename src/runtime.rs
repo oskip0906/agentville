@@ -86,8 +86,12 @@ fn bounded_json(value: &Value, limit: usize) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-pub fn invoke(request: &Value, cancel: &AtomicBool) -> Result<Value> {
-    run(request, cancel, Codex::from_env)
+pub fn invoke(request: &Value, cancel: &Arc<AtomicBool>) -> Result<Value> {
+    if request["mode"] == "chatgpt" {
+        signed_in::invoke(request, cancel)
+    } else {
+        run(request, cancel, Codex::from_env)
+    }
 }
 
 fn run(
@@ -310,5 +314,6 @@ fn parse(bytes: &[u8], model: &str) -> Result<Value> {
     Ok(answer)
 }
 
+pub mod signed_in;
 #[cfg(test)]
 mod tests;

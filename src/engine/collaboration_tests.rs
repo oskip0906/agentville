@@ -41,7 +41,7 @@ fn start_command(e: &Engine, model: &str, limit: u64) -> Value {
     let p = project(e);
     let previous = &p["workflow"]["id"];
     json!({"type":"startWorkflow","revision":p["brief"]["revision"],"previous":previous,
-        "confirmed":!model.is_empty(),"confirmModel":model,"turnLimit":limit,
+        "confirmed":!model.is_empty(),"confirmProvider":p["brief"]["mode"],"confirmModel":model,"turnLimit":limit,
         "reviewId":collaboration::review_id(&p, previous, model, limit)})
 }
 fn turn(e: &mut Engine) -> Result<Job> {
@@ -823,5 +823,148 @@ fn credentials_never_enter_shared_inputs_or_evidence() -> Result<()> {
     let stored = e.store.get(s(&p, "id"))?;
     assert_eq!(stored["workflow"]["status"], "blocked");
     assert!(!stored.to_string().contains(forbidden));
+    Ok(())
+}
+
+#[test]
+fn signed_in_workflow_uses_exact_consent_and_saves_only_verified_counts() -> Result<()> {
+    let (_dir, mut e) = setup()?;
+    save(&mut e, "chatgpt", 3)?;
+    assert!(!e.configured);
+    assert!(e.tick(now())?.is_empty());
+    let model = runtime::signed_in::MODEL;
+    for provider in [Value::Null, json!("codex"), json!("scripted")] {
+        let mut stale = start_command(&e, model, 20);
+        stale["confirmProvider"] = provider;
+        assert!(command(&mut e, stale).is_err());
+    }
+    assert!(start(&mut e, "mock-model").is_err());
+    start(&mut e, model)?;
+    for n in 1..=20 {
+        let job = turn(&mut e)?;
+        let req = request(&job);
+        assert!(job.flight.live);
+        assert_eq!(req["mode"], "chatgpt");
+        assert_eq!(req["model"], model);
+        assert!(req.get("script").is_none());
+        assert!(s(req, "instructions").contains("internal AgentVille records"));
+        let p = project(&e);
+        let w = &p["workflow"];
+        assert_eq!(w["dispatched"], n);
+        let answer = collaboration::fixture_reply(w, &req["input"])?;
+        let result = json!({"answer":answer,"usage":{"inputTokens":100+n,"cachedInputTokens":20,"outputTokens":12}});
+        e.reply(job.clone(), Ok(result.clone()))?;
+        e.reply(job, Ok(result))?;
+        let p = project(&e);
+        let w = &p["workflow"];
+        assert_eq!(rows(w, "usage").len(), n);
+        assert_eq!(
+            w["usage"][n - 1],
+            json!({"turn":n,"inputTokens":100+n,"cachedInputTokens":20,"outputTokens":12})
+        );
+        assert_eq!(w["turn"], n);
+        if !workflow::active(&p) {
+            assert_eq!(w["projectComplete"], true);
+            assert!(e.tick(now())?.is_empty());
+            return Ok(());
+        }
+    }
+    panic!("No signed-in verdict");
+}
+
+#[test]
+fn signed_in_and_api_share_a_live_slot_even_when_stopping() -> Result<()> {
+    for (first, second) in [("chatgpt", "codex"), ("codex", "chatgpt")] {
+        let (_dir, mut e) = setup()?;
+        e.configured = true;
+        let model = |mode| {
+            if mode == "chatgpt" {
+                runtime::signed_in::MODEL
+            } else {
+                "mock-model"
+            }
+        };
+        save(&mut e, first, 3)?;
+        start(&mut e, model(first))?;
+        let other = create_project(&e.store, "Second")?;
+        let ids = rows(&other, "agents")[..3]
+            .iter()
+            .map(|a| &a["id"])
+            .collect::<Vec<_>>();
+        e.action(&json!({"type":"saveBrief","commandId":Uuid::new_v4().to_string(),"project":other["id"],
+            "mode":second,"members":ids,"objective":"Brief","context":"Other project","criteria":"Pass"}))?;
+        let other = e.store.get(s(&other, "id"))?;
+        let begin = json!({"type":"startWorkflow","project":other["id"],"commandId":Uuid::new_v4().to_string(),
+            "revision":other["brief"]["revision"],"previous":null,"confirmed":true,"confirmProvider":second,
+            "confirmModel":model(second),"turnLimit":1,"reviewId":collaboration::review_id(&other,&Value::Null,model(second),1)});
+        assert!(e.action(&begin).is_err());
+        let job = turn(&mut e)?;
+        command(
+            &mut e,
+            json!({"type":"stopWorkflow","run":request(&job)["input"]["run"]}),
+        )?;
+        assert!(job.execute(&e.client).is_err());
+        assert!(e.action(&begin).is_err());
+        e.reply(job, Err(anyhow!("cancelled")))?;
+        e.action(&begin)?;
+        let job = turn(&mut e)?;
+        assert_eq!(request(&job)["mode"], second);
+        e.reply(job, Err(anyhow!("synthetic private server message")))?;
+        assert!(e.tick(now())?.is_empty());
+        let stopped = e.store.get(s(&other, "id"))?;
+        assert_eq!(stopped["workflow"]["dispatched"], 1);
+        assert_eq!(stopped["workflow"]["status"], "blocked");
+        assert!(
+            !stopped
+                .to_string()
+                .contains("synthetic private server message")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn signed_in_dispatch_is_single_use_and_cannot_fall_back_to_api() -> Result<()> {
+    let (_dir, mut e) = setup()?;
+    e.configured = true;
+    save(&mut e, "chatgpt", 3)?;
+    start(&mut e, runtime::signed_in::MODEL)?;
+    let job = turn(&mut e)?;
+    // The test build refuses to look up a real CLI or account.
+    let result = job.execute(&e.client);
+    assert_eq!(
+        result.as_ref().unwrap_err().to_string(),
+        "Tests require a synthetic app-server."
+    );
+    assert_eq!(
+        job.clone().execute(&e.client).unwrap_err().to_string(),
+        "Turn already dispatched."
+    );
+    e.reply(job, result)?;
+    assert!(e.tick(now())?.is_empty());
+    assert_eq!(project(&e)["workflow"]["status"], "blocked");
+    Ok(())
+}
+
+#[test]
+fn missing_or_invalid_signed_in_usage_blocks_the_turn_without_delivering_mail() -> Result<()> {
+    let (_dir, mut e) = setup()?;
+    save(&mut e, "chatgpt", 3)?;
+    for usage in [
+        Value::Null,
+        json!({"inputTokens":4,"cachedInputTokens":5,"outputTokens":1}),
+    ] {
+        start(&mut e, runtime::signed_in::MODEL)?;
+        let job = turn(&mut e)?;
+        let answer =
+            collaboration::fixture_reply(&project(&e)["workflow"], &request(&job)["input"])?;
+        e.reply(job, Ok(json!({"answer":answer,"usage":usage})))?;
+        let w = &project(&e)["workflow"];
+        assert_eq!(w["status"], "blocked");
+        assert_eq!(w["dispatched"], 1);
+        assert_eq!(w["usage"], json!([]));
+        assert_eq!(w["mail"], json!([]));
+        assert!(e.tick(now())?.is_empty());
+    }
     Ok(())
 }

@@ -26,11 +26,11 @@ fn scripted_is_offline_and_never_falls_back() {
     req["mode"] = json!("scripted");
     req["model"] = json!("fixture");
     req["script"] = json!({"answer":"done"});
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     assert_eq!(invoke(&req, &cancel).unwrap(), req["script"]);
     let offline = || panic!("unexpected provider configuration access");
     assert_eq!(run(&req, &cancel, offline).unwrap(), req["script"]);
-    assert!(invoke(&req, &AtomicBool::new(true)).is_err());
+    assert!(invoke(&req, &Arc::new(AtomicBool::new(true))).is_err());
     for bad in [
         Value::Null,
         json!([]),
