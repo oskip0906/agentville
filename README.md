@@ -1,4 +1,4 @@
-# AgentVille 0.3.0
+# AgentVille 0.3.1
 
 AgentVille is a native Rust desktop workspace for configuring teams around shared projects and objectives. **Town** and **Operations** show the same brief, team, progress, results and controls. Try team collaboration offline, opt into model-backed written work, run a queue simulation or supervise coding turns through T3. The desktop app starts offline, opens no network listener and uses no browser, webview, JavaScript or Node.js. The optional T3 Code companion runs separately.
 
