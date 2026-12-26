@@ -108,7 +108,13 @@ export function editTeam(p, c, store, companion) {
       }
       const provider = label(c.provider, 256);
       const model = provider === 'sim' ? 'local' : label(c.model, 256);
-      if (a.provider !== provider || a.model !== model || a.name !== name) {
+      const transport = provider === 'sim' ? 'sim' : companion.transport;
+      if (
+        a.provider !== provider ||
+        a.model !== model ||
+        a.name !== name ||
+        (a.transport ?? 'cli') !== transport
+      ) {
         check(!a.queue.length, 'Clear queued work before changing the destination.');
         a.threadId = '';
       }
@@ -117,12 +123,13 @@ export function editTeam(p, c, store, companion) {
         role: label(c.role, 96),
         memory: clean(c.memory, 4000, true),
         provider,
+        transport,
         model,
         chief: c.chief,
       });
       if (provider !== 'sim') {
         a.threadId = companion.route(p.t3Project, a);
-        store.claim(a.threadId, a.id);
+        if (a.threadId) store.claim(a.threadId, a.id);
       }
       const instructions = clean(c.instructions, 8000);
       if (!a.roleFile || store.readRole(a) !== instructions) store.writeRole(a, instructions);

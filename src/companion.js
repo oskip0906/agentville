@@ -56,6 +56,7 @@ function supervised(t) {
 }
 
 export class Companion {
+  transport = 'cli';
   constructor(roots, execute = cli) {
     this.roots = roots.map((path) => resolve(path));
     this.execute = execute;

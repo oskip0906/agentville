@@ -311,8 +311,32 @@ function t3Picker(p) {
 }
 function confirmDispatch(a, text) {
   if (a.provider === 'sim') return true;
+  const target = a.threadId || 'New approval-required thread';
+  const controls =
+    a.transport === 'mcp'
+      ? 'Stop will request interruption of this run. Review effects in T3.'
+      : 'Use only a dedicated approval-required thread. Stop live work in T3.';
   return confirm(
-    `Send to ${a.name} in ${state.project.name}?\n${a.provider} / ${a.model} · ${a.threadId}\nThis turn may cost money. Use only a dedicated approval-required thread. Verify its history, account and tools in T3. Leave settings unchanged during dispatch. Stop live work in T3.\n\nTask\n${text}\n\nRole · ${a.role}\n${a.instructions}\n\nProject notes\n${state.project.memory || 'None'}\n\nAgent notes\n${a.memory || 'None'}`,
+    `Send to ${a.name} in ${state.project.name}?\n${a.provider} / ${a.model} · ${target}\nThis turn may cost money. Verify the project, account, history and tools in T3. Leave settings unchanged during dispatch. ${controls}\n\nTask\n${text}\n\nRole · ${a.role}\n${a.instructions}\n\nProject notes\n${state.project.memory || 'None'}\n\nAgent notes\n${a.memory || 'None'}`,
+  );
+}
+function modelCatalog() {
+  if (!state.connection.online) return '';
+  return (
+    form(
+      'searchModels',
+      field('query', 'Find more models across instances', '', { required: true }),
+      'Search catalog',
+    ) +
+    '<details class="native-help"><summary>Discovered instances and models</summary>' +
+    state.connection.providers
+      .map(
+        (p) => `<p><strong>${esc(p.name)}</strong> · ${esc(p.id)}
+      ${p.supervised ? '' : ' · supervised mode unavailable'}<br>${esc(p.models.join(', ') || 'No models listed')}
+      ${p.omitted ? ' · Search for additional models' : ''}</p>`,
+      )
+      .join('') +
+    '</details>'
   );
 }
 function renderInspector() {
@@ -345,17 +369,19 @@ function renderInspector() {
         <p class="hint">
           ${a.provider === 'sim'
             ? 'Offline simulator · 8 seconds, no provider or tools. Steer redirects an active simulation.'
-            : 'Live · Steer saves a priority item for manual start. Stop clears the local queue. Interrupt live work and review approvals in T3.'}
+            : a.transport === 'mcp'
+              ? 'MCP · Steer targets an active turn with confirmation. Stop requests interruption and checks the result. Review approvals and effects in T3.'
+              : 'Live · Steer saves a priority item for manual start. Stop clears the local queue. Interrupt live work and review approvals in T3.'}
         </p>
         ${form(
           'dispatch',
-          `<label class="field"><span>Action</span><select name="kind"><option value="run">Run now</option><option value="queue">Add to queue</option><option value="steer">Steer${a.provider === 'sim' && a.status === 'running' ? ' now' : ' next'}</option></select></label>${field('text', 'Task or instruction', '', { area: true, required: true })}`,
+          `<label class="field"><span>Action</span><select name="kind"><option value="run">Run now</option><option value="queue">Add to queue</option><option value="steer">Steer${a.transport === 'mcp' || a.provider === 'sim' ? '' : ' next'}</option></select></label>${field('text', 'Task or instruction', '', { area: true, required: true })}`,
           'Continue',
         )}
       </div>
       <div class="button-row">
         <button class="button quiet" data-action="stop" data-id="${esc(a.id)}" ${disabled()}>
-          ${a.provider === 'sim' ? 'Stop' : 'Stop locally'}</button
+          ${a.provider === 'sim' ? 'Stop' : a.transport === 'mcp' ? 'Stop run' : 'Stop locally'}</button
         ><button
           ${a.status === 'unknown' ? '' : 'hidden'}
           class="button quiet"
@@ -415,10 +441,9 @@ function renderInspector() {
           <h3>T3 connection</h3>
           <p class="hint">${esc(state.connection.detail)}</p>
           <p class="hint">
-            Use T3 for sign-in, instance and model discovery, approvals and Stop. In a registered
-            project, dedicate one approval-required thread per resident named exactly
-            <b>AgentVille Ada</b> (replace Ada with the resident’s name). Discover, bind the project,
-            then edit the resident. Only those threads appear.
+            ${state.connection.transport === 'mcp'
+              ? 'MCP · Bind a project, then choose the provider instance and model on each resident. The first confirmed run opens a new approval-required thread. Use T3 for sign-in, settings and approvals.'
+              : 'CLI · In T3, dedicate an approval-required thread named AgentVille Ada (replace Ada with the resident’s name). Discover, bind the project, then edit the resident. Use T3 for login, settings, approvals and Stop.'}
           </p>
           <details class="native-help">
             <summary>Supported native routes</summary>
@@ -428,8 +453,8 @@ function renderInspector() {
               use their native settings.
             </p>
             <p>
-              Availability depends on the installed runtime, permissions and account. AgentVille lists
-              configured supervised threads. It cannot check entitlement or billing.
+              Availability depends on the installed runtime, permissions and account. AgentVille cannot
+              verify entitlement or billing.
             </p>
           </details>
           <button class="button quiet" data-action="connect">Connect / discover</button>${form(
@@ -437,6 +462,7 @@ function renderInspector() {
             t3Picker(p),
             'Bind project',
           )}
+          ${state.connection.transport === 'mcp' ? modelCatalog() : ''}
         </div>
         <div class="panel-section">
           <h3>Project memory</h3>
@@ -562,7 +588,7 @@ function agentForm(a = {}) {
           ${providerNames
             .map(
               (p) =>
-                `<option value="${esc(p.id)}" ${p.id === currentProvider ? 'selected' : ''}>${esc(p.name)}</option>`,
+                `<option value="${esc(p.id)}" ${p.supervised === false ? 'disabled' : ''} ${p.id === currentProvider ? 'selected' : ''}>${esc(p.name)}${p.id === 'sim' || p.name === p.id ? '' : ' · ' + esc(p.id)}</option>`,
             )
             .join('')}
         </select></label
@@ -622,7 +648,9 @@ document.addEventListener('click', async (event) => {
   if (
     type === 'stopAll' &&
     !confirm(
-      'Clear all local queues and stop simulations in this project? Live threads must be interrupted in T3.',
+      state.connection.transport === 'mcp'
+        ? 'Clear local queues, stop simulations and request interruption of active MCP runs in this project? Check results and prior effects in T3.'
+        : 'Clear all local queues and stop simulations in this project? Live threads must be interrupted in T3.',
     )
   )
     return;
@@ -633,6 +661,7 @@ document.addEventListener('click', async (event) => {
     : ['read', 'release'].includes(type)
       ? { id }
       : {};
+  if (type === 'stop') payload.attempt = selectedAgent()?.attempt;
   if (type === 'reconcile') payload.confirmed = true;
   if ((await action(type, payload)) && type === 'removeAgent') select(null);
 });
@@ -653,6 +682,23 @@ document.addEventListener('submit', async (event) => {
       if (!confirmDispatch(a, payload.text)) return;
       payload.confirmed = true;
       payload.contextId = a.contextId;
+    } else if (
+      actionType === 'steer' &&
+      a.transport === 'mcp' &&
+      ['running', 'waiting', 'unknown'].includes(a.status)
+    ) {
+      if (a.phase !== 'sent' || a.status !== 'running') {
+        announce('Wait for an active run, or choose Add to queue.');
+        return;
+      }
+      if (
+        !confirm(
+          `Steer ${a.name} in ${state.project.name}?\n${a.provider} / ${a.model} · run ${a.runId}\nIf this turn finishes during delivery, T3 may queue or start another billable turn. Review unexpected receipts in T3.\n\n${payload.text}`,
+        )
+      )
+        return;
+      payload.confirmed = true;
+      payload.runId = a.runId;
     } else payload.confirmed = false;
   }
   if (type === 'agentMail') {

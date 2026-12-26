@@ -1,3 +1,5 @@
+import { endpoint, mcpClient, readGrant } from './mcp-http.js';
+import { McpCompanion } from './mcp.js';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -87,7 +89,14 @@ if (import.meta.main) {
     process.env.AGENTVILLE_HOME ||
     join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'agentville');
   const roots = process.argv.slice(2);
-  const engine = new Engine(new Store(dir), new Companion(roots.length ? roots : ['.']));
+  if (!roots.length) roots.push('.');
+  let companion;
+  if (process.env.AGENTVILLE_MCP_URL !== undefined) {
+    const url = process.env.AGENTVILLE_MCP_URL;
+    endpoint(url);
+    companion = new McpCompanion(roots, mcpClient(url, await readGrant(process.stdin)));
+  } else companion = new Companion(roots);
+  const engine = new Engine(new Store(dir), companion);
   const server = serverFor(engine);
   server.listen(port, '127.0.0.1', () => {
     console.log('AgentVille · http://127.0.0.1:' + server.address().port);
