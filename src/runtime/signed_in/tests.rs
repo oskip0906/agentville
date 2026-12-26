@@ -58,6 +58,10 @@ fn fixture(home: &Path) -> Vec<Value> {
 }
 
 fn exchange(change: impl FnOnce(&mut Vec<Value>)) -> (Result<Value>, Vec<Value>) {
+    exchange_for(&request(), change)
+}
+
+fn exchange_for(req: &Value, change: impl FnOnce(&mut Vec<Value>)) -> (Result<Value>, Vec<Value>) {
     let home = tempfile::tempdir().unwrap();
     let mut messages = fixture(home.path());
     change(&mut messages);
@@ -74,13 +78,20 @@ fn exchange(change: impl FnOnce(&mut Vec<Value>)) -> (Result<Value>, Vec<Value>)
         reader: &mut stream,
         authorize: &|| Ok(()),
     };
-    let result = rpc.exchange(home.path(), Path::new("work"), &request());
+    let result = rpc.exchange(home.path(), Path::new("work"), req);
     let requests = std::str::from_utf8(&sent)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     (result, requests)
+}
+
+fn set_answer(messages: &mut [Value], text: &str) {
+    messages[9]["params"]["item"]["text"] = json!(text);
+    messages[10]["params"]["item"]["text"] = json!(text);
+    messages[11]["params"]["item"]["content"][0]["text"] = json!(text);
+    messages[14]["params"]["turn"]["items"][0]["text"] = json!(text);
 }
 
 #[test]
@@ -240,6 +251,23 @@ fn rejects_tool_attempts_questions_and_malformed_or_uncorrelated_turns() {
 }
 
 #[test]
+fn non_null_agent_questions_reject_otherwise_valid_text() {
+    for questions in [json!([]), json!([{"question":"Who owns the orchard?"}])] {
+        for indices in [&[9, 10][..], &[9], &[10]] {
+            let (result, sent) = exchange(|messages| {
+                for &index in indices {
+                    messages[index]["params"]["item"]["questions"] = questions.clone();
+                }
+                // Keep the final item identical so a mismatch cannot cause rejection.
+                messages[14]["params"]["turn"]["items"][0] = messages[10]["params"]["item"].clone();
+            });
+            assert_eq!(result.unwrap_err().to_string(), INVALID);
+            assert_eq!(sent.len(), 8);
+        }
+    }
+}
+
+#[test]
 fn rejects_unsafe_config_without_editing_it() {
     let home = tempfile::tempdir().unwrap();
     let file = home.path().join("config.toml");
@@ -327,6 +355,63 @@ fn notifications_can_race_turn_ack_but_cannot_change_its_id() {
     }
 }
 
+fn assert_variant(choice: &Value, action: &str, fields: &[&str]) {
+    let properties = &choice["properties"];
+    assert_eq!(properties["action"]["enum"], json!([action]));
+    assert_eq!(properties.as_object().unwrap().len(), fields.len());
+    assert!(fields.iter().all(|key| properties.get(key).is_some()));
+    assert_eq!(choice["required"], json!(fields), "{action}");
+    assert_eq!(choice["additionalProperties"], false);
+}
+
+#[test]
+fn each_turn_schema_only_offers_its_action_and_an_explicit_block() -> Result<()> {
+    let board = &["action", "decision", "goal", "integrator", "tasks"][..];
+    for (action, fields) in [
+        ("plan", &["action", "agenda", "reviewer", "text", "to"][..]),
+        ("contribute", &["action", "text"]),
+        ("reply", &["action", "replyTo", "text"]),
+        ("receive", &["action", "message"]),
+        ("decide", board),
+        ("replan", board),
+        ("work", &["action", "artifact"]),
+        ("integrate", &["action", "result"]),
+        ("check", &["action", "pass", "revision", "text"]),
+        ("verdict", &["action", "complete", "revision", "text"]),
+    ] {
+        let mut req = request();
+        req["input"]["action"] = json!(action);
+        let (result, sent) = exchange_for(&req, |messages| {
+            set_answer(messages, r#"{"record":{"action":"blocked"}}"#);
+        });
+        assert_eq!(result?["answer"], json!({"action":"blocked"}), "{action}");
+        assert_eq!(sent.len(), 8);
+        let schema = &sent[7]["params"]["outputSchema"];
+        let choices = schema["properties"]["record"]["anyOf"].as_array().unwrap();
+        assert_eq!(choices.len(), 2, "{action}");
+        assert_variant(&choices[0], action, fields);
+        assert_variant(&choices[1], "blocked", &["action"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn rejects_contribution_without_text_even_when_peer_mail_is_allowed() {
+    let mut req = request();
+    req["input"]["canSend"] = json!(true);
+    let record = crate::tests::orchard_contribution_without_text();
+    let (result, sent) = exchange_for(&req, |messages| {
+        set_answer(messages, &json!({"record":record}).to_string());
+    });
+    assert_eq!(result.unwrap_err().to_string(), INVALID);
+    assert_eq!(sent.len(), 8);
+    let choices = &sent[7]["params"]["outputSchema"]["properties"]["record"]["anyOf"];
+    assert_eq!(choices.as_array().unwrap().len(), 3);
+    assert_variant(&choices[0], "contribute", &["action", "text"]);
+    assert_variant(&choices[1], "blocked", &["action"]);
+    assert_variant(&choices[2], "contribute", &["action", "mail", "text"]);
+}
+
 #[test]
 fn accepts_only_the_requested_action_or_blocked_without_repairs() {
     for text in [
@@ -338,11 +423,7 @@ fn accepts_only_the_requested_action_or_blocked_without_repairs() {
         r#"{"record":{"action":"blocked"}} trailing text"#,
         r#"{"record":{"action":"blocked"},"request_user_input":{}}"#,
     ] {
-        let (result, sent) = exchange(|msgs| {
-            msgs[10]["params"]["item"]["text"] = json!(text);
-            msgs[11]["params"]["item"]["content"][0]["text"] = json!(text);
-            msgs[14]["params"]["turn"]["items"][0]["text"] = json!(text);
-        });
+        let (result, sent) = exchange(|msgs| set_answer(msgs, text));
         assert_eq!(result.is_ok(), text == r#"{"record":{"action":"blocked"}}"#);
         assert_eq!(sent.len(), 8);
     }

@@ -6,6 +6,16 @@ use serde_json::json;
 use tempfile::{TempDir, tempdir};
 use uuid::Uuid;
 
+pub(crate) fn orchard_contribution_without_text() -> Value {
+    json!({
+        "action":"contribute",
+        "agenda":"Owner line — Marlow. Opening day line — Tuesday.",
+        "goal":"Create exactly two distinct lines: one naming Marlow as owner, one stating Tuesday as opening day.",
+        "artifact":"Owner: Marlow.\nOpens: Tuesday.",
+        "result":"The two-line handoff names Marlow as owner and Tuesday as opening day, with no additional facts."
+    })
+}
+
 fn setup(mode: &'static str) -> Result<(TempDir, Engine, Value)> {
     let dir = tempdir()?;
     let mut e = Engine::open(

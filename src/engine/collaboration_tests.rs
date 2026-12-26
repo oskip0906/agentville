@@ -873,6 +873,76 @@ fn signed_in_workflow_uses_exact_consent_and_saves_only_verified_counts() -> Res
 }
 
 #[test]
+fn signed_in_plan_accepts_blocked_without_advancing_or_retrying() -> Result<()> {
+    let (_dir, mut e) = setup()?;
+    save(&mut e, "chatgpt", 4)?;
+    start(&mut e, runtime::signed_in::MODEL)?;
+    let job = turn(&mut e)?;
+    assert_eq!(request(&job)["input"]["action"], "plan");
+    let before = project(&e);
+    let response = signed_in_reply(json!({"action":"blocked"}));
+    assert!(e.reply(job, Ok(response))?.is_empty());
+    assert!(e.tick(now())?.is_empty());
+
+    let after = project(&e);
+    let w = &after["workflow"];
+    assert_eq!(w["status"], "blocked");
+    assert!(s(w, "summary").starts_with("Resident blocked"));
+    assert_eq!(w["projectComplete"], false);
+    assert_eq!(w["actor"], w["chief"]);
+    assert_eq!(w["turn"], 0);
+    assert_eq!(w["dispatched"], 1);
+    assert_eq!(w["usage"][0]["turn"], 1);
+    assert_eq!(w["mail"], json!([]));
+    assert_eq!(w["meeting"], before["workflow"]["meeting"]);
+    assert_eq!(after["memories"], before["memories"]);
+    Ok(())
+}
+
+fn signed_in_reply(answer: Value) -> Value {
+    json!({"answer":answer,"usage":{"inputTokens":100,"cachedInputTokens":20,"outputTokens":12}})
+}
+
+#[test]
+fn signed_in_contribution_without_text_leaves_mail_saved_and_work_unchanged() -> Result<()> {
+    let (_dir, mut e) = setup()?;
+    save(&mut e, "chatgpt", 4)?;
+    start(&mut e, runtime::signed_in::MODEL)?;
+    let plan = turn(&mut e)?;
+    let team = &request(&plan)["input"]["team"];
+    let answer = json!({
+        "action":"plan","agenda":"Split the orchard handoff into owner and opening day lines.",
+        "reviewer":team[2]["id"],"to":team[1]["id"],"text":"Draft the owner line naming Marlow."
+    });
+    e.reply(plan, Ok(signed_in_reply(answer)))?;
+
+    let job = turn(&mut e)?;
+    let input = &request(&job)["input"];
+    assert_eq!(input["action"], "contribute");
+    assert_eq!(input["canSend"], true);
+    assert_eq!(input["mail"][0]["status"], "saved");
+    let before = project(&e);
+    assert_eq!(before["workflow"]["mail"], input["mail"]);
+    let response = signed_in_reply(crate::tests::orchard_contribution_without_text());
+    assert!(e.reply(job, Ok(response))?.is_empty());
+    assert!(e.tick(now())?.is_empty());
+
+    let after = project(&e);
+    let w = &after["workflow"];
+    assert_eq!(w["status"], "blocked");
+    assert!(s(w, "summary").starts_with("Turn rejected"));
+    assert_eq!(w["projectComplete"], false);
+    assert_eq!(w["turn"], 1);
+    assert_eq!(w["dispatched"], 2);
+    assert_eq!(w["usage"][1]["turn"], 2);
+    for field in ["actor", "phase", "mail", "meeting", "pod"] {
+        assert_eq!(w[field], before["workflow"][field], "{field}");
+    }
+    assert_eq!(after["memories"], before["memories"]);
+    Ok(())
+}
+
+#[test]
 fn signed_in_and_api_share_a_live_slot_even_when_stopping() -> Result<()> {
     for (first, second) in [("chatgpt", "codex"), ("codex", "chatgpt")] {
         let (_dir, mut e) = setup()?;
