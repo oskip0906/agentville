@@ -1,11 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod collaboration;
 mod companion;
 mod engine;
+pub mod memory;
 pub mod runtime;
 mod store;
-
-pub mod memory;
 mod team;
 #[cfg(test)]
 mod tests;

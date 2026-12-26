@@ -3,11 +3,15 @@
 use crate::companion::{Companion, available};
 use crate::store::Store;
 use crate::team::{busy, clean, create_project, edit_team, event, label};
-use crate::workflow;
+use crate::{collaboration, runtime, workflow};
 use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now() -> u64 {
@@ -22,7 +26,7 @@ pub fn s<'a>(v: &'a Value, key: &str) -> &'a str {
 pub fn rows<'a>(v: &'a Value, key: &str) -> &'a [Value] {
     v[key].as_array().map(Vec::as_slice).unwrap_or_default()
 }
-fn digest(s: &str) -> String {
+pub(crate) fn digest(s: &str) -> String {
     format!("{:x}", Sha256::digest(s))
 }
 fn context(p: &Value, a: &Value, role: &str) -> String {
@@ -87,6 +91,7 @@ fn report(p: &mut Value, i: usize, status: &str, msg: &str) {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    Collaborate(Box<Value>),
     Check(String),
     Deliver(String),
     Poll,
@@ -101,6 +106,7 @@ pub struct Job {
     target: String,
     agent: Value,
     pub(crate) effect: Effect,
+    cancel: Arc<AtomicBool>,
 }
 impl Job {
     fn new(p: &Value, i: usize, effect: Effect) -> Self {
@@ -109,11 +115,16 @@ impl Job {
             target: s(p, "t3Project").into(),
             agent: p["agents"][i].clone(),
             effect,
+            cancel: Arc::default(),
         }
     }
     pub fn execute(&self, client: &Companion) -> Result<Value> {
         let a = &self.agent;
         match &self.effect {
+            Effect::Collaborate(request) => {
+                ensure!(!self.cancel.load(Ordering::Acquire), "Cancelled.");
+                runtime::invoke(request, &self.cancel)
+            }
             Effect::Check(_) | Effect::CheckSteer(..) | Effect::Poll | Effect::Reconcile => {
                 client.inspect(&self.target, a)
             }
@@ -132,12 +143,27 @@ impl Job {
     }
 }
 
+struct Flight {
+    cancel: Arc<AtomicBool>,
+    live: bool,
+}
+
 pub struct Engine {
+    flights: HashMap<String, Flight>,
+    configured: bool,
+    model: String,
     store: Store,
     pub client: Companion,
     // A pending call can outlive Stop. Do not reconcile until all replies arrive.
     pending: HashSet<(String, String, String)>,
     ticking: HashSet<String>,
+}
+impl Drop for Engine {
+    fn drop(&mut self) {
+        for flight in self.flights.values() {
+            flight.cancel.store(true, Ordering::Release);
+        }
+    }
 }
 impl Engine {
     pub fn open(store: Store, client: Companion) -> Result<Self> {
@@ -187,6 +213,9 @@ impl Engine {
         Ok(Self {
             store,
             client,
+            flights: HashMap::new(),
+            configured: runtime::configured(),
+            model: runtime::model(),
             pending: HashSet::new(),
             ticking: HashSet::new(),
         })
@@ -226,11 +255,23 @@ impl Engine {
                 }
             }
         }
+        collaboration::recall::project_settings(&mut p);
+        p["collaboration"] = json!({"available":true,"codex":self.configured,"model":self.model});
         let connection = self.client.connection(s(&p, "t3Project"));
         Ok(json!({"projects":projects,"project":p,"connection":connection}))
     }
     fn track(&mut self, jobs: &[Job]) {
         for j in jobs {
+            if let Effect::Collaborate(request) = &j.effect {
+                self.flights.insert(
+                    s(&request["input"], "run").into(),
+                    Flight {
+                        cancel: j.cancel.clone(),
+                        live: request["mode"] == "codex",
+                    },
+                );
+                continue;
+            }
             self.pending.insert((
                 s(&j.agent, "id").into(),
                 s(&j.agent, "attempt").into(),
@@ -247,6 +288,7 @@ impl Engine {
         ensure!(uuid::Uuid::parse_str(id).is_ok(), "Missing command ID.");
         let hash = digest(&c.to_string());
         let mut jobs = Vec::new();
+        let mut stopped = None;
         let project = self.store.transaction(|| {
             if let Some(prior) = self.store.receipt(id)? {
                 ensure!(prior["hash"] == hash, "Command ID already used.");
@@ -268,7 +310,19 @@ impl Engine {
                 );
             }
             match kind {
-                "saveBrief" => workflow::save(&mut p, c)?,
+                "saveBrief" => {
+                    workflow::save(&mut p, c)?;
+                    if workflow::collaborative(&p["brief"]) {
+                        let mut hashes = json!({});
+                        for member in rows(&p["brief"], "team") {
+                            let id = s(member, "id");
+                            let role = self.store.read_role(&p["agents"][index(&p, id)?])?;
+                            crate::memory::check_credentials(&role)?;
+                            hashes[id] = json!(digest(&role));
+                        }
+                        p["brief"]["roleDigests"] = hashes;
+                    }
+                }
                 "startWorkflow" => {
                     workflow::start(&mut p, c)?;
                     ensure!(
@@ -277,11 +331,29 @@ impl Engine {
                             .any(|a| workflow::reserved(&p, s(a, "id")) && self.outstanding(a)),
                         "Wait for outstanding checks."
                     );
-                    self.capacity(false)?;
+                    let live = p["brief"]["mode"] == "codex";
+                    self.capacity(live)?;
+                    if workflow::collaborative(&p["brief"]) {
+                        for member in rows(&p["brief"], "team") {
+                            self.role(&p, s(member, "id"))?;
+                        }
+                        if live {
+                            ensure!(
+                                self.configured
+                                    && !self.model.is_empty()
+                                    && c["confirmed"] == true
+                                    && c["confirmModel"] == self.model,
+                                "Configure Codex and confirm the exact model and possible charges."
+                            );
+                            p["workflow"]["model"] = json!(self.model);
+                        } else {
+                            p["workflow"]["model"] = json!("scripted");
+                        }
+                    }
                 }
                 "stopWorkflow" | "takeOver" => workflow::control(&mut p, c)?,
                 "createProject" => p = create_project(&self.store, &label(s(c, "name"), 64)?)?,
-                "memorySave" | "memoryDelete" => crate::memory::action(&mut p, c)?,
+                "memorySave" | "memoryDelete" => collaboration::recall::edit(&mut p, c)?,
                 "stopAll" => {
                     workflow::stop(&mut p, "Project stopped by user");
                     for i in 0..rows(&p, "agents").len() {
@@ -319,15 +391,34 @@ impl Engine {
                 }
                 _ => edit_team(&mut p, c, &self.store, &self.client)?,
             }
+            if matches!(kind, "stopWorkflow" | "takeOver" | "stopAll") {
+                stopped = Some(s(&p["workflow"], "id").to_owned());
+            }
             self.store.put(&p)?;
             self.store.record(id, &hash, s(&p, "id"))?;
             Ok(s(&p, "id").into())
         })?;
+        if let Some(run) = stopped {
+            self.cancel(&run);
+        }
         if matches!(s(c, "type"), "run" | "startWorkflow") {
             self.ticking.insert(project.clone());
         }
         self.track(&jobs);
         Ok((project, jobs))
+    }
+    fn cancel(&self, run: &str) {
+        if let Some(flight) = self.flights.get(run) {
+            flight.cancel.store(true, Ordering::Release);
+        }
+    }
+    fn role(&self, p: &Value, id: &str) -> Result<String> {
+        let role = self.store.read_role(&p["agents"][index(p, id)?])?;
+        ensure!(
+            p["brief"]["roleDigests"][id] == digest(&role),
+            "Role changed. Review and save the brief again."
+        );
+        Ok(role)
     }
     fn verify_transport(&self, p: &Value, a: &Value) -> Result<()> {
         ensure!(
@@ -345,9 +436,21 @@ impl Engine {
     }
     fn capacity(&self, live: bool) -> Result<()> {
         let mut count = 0;
+        if live {
+            ensure!(
+                !self.flights.values().any(|f| f.live),
+                "Wait for the live turn to finish."
+            );
+        }
         for row in self.store.list()? {
             let other = self.store.get(s(&row, "id"))?;
-            count += usize::from(workflow::active(&other));
+            if workflow::active(&other) {
+                ensure!(
+                    !live || other["workflow"]["brief"]["mode"] != "codex",
+                    "One live turn at a time across all projects."
+                );
+                count += 1;
+            }
             for work in rows(&other, "agents").iter().filter(|x| busy(x)) {
                 count += 1;
                 ensure!(
@@ -426,6 +529,44 @@ impl Engine {
     }
 
     pub fn reply(&mut self, j: Job, result: Result<Value>) -> Result<Vec<Job>> {
+        if let Effect::Collaborate(request) = &j.effect {
+            let input = &request["input"];
+            let run = s(input, "run");
+            if !self
+                .flights
+                .get(run)
+                .is_some_and(|f| Arc::ptr_eq(&f.cancel, &j.cancel))
+            {
+                return Ok(vec![]);
+            }
+            if !j.cancel.load(Ordering::Acquire) {
+                let mut p = self.store.get(&j.project)?;
+                let w = &p["workflow"];
+                if workflow::active(&p)
+                    && w["id"] == run
+                    && w["turn"] == input["turn"]
+                    && w["actor"] == input["actor"]
+                {
+                    match result {
+                        Err(_) => collaboration::block(
+                            &mut p,
+                            "Runtime failed or timed out · no automatic retry",
+                        ),
+                        Ok(response) => {
+                            if collaboration::accept(&mut p, &response).is_err() {
+                                collaboration::block(
+                                    &mut p,
+                                    "Turn rejected · check action, limits and required evidence",
+                                );
+                            }
+                        }
+                    }
+                    self.store.put(&p)?;
+                }
+            }
+            self.flights.remove(run);
+            return Ok(vec![]);
+        }
         let id = s(&j.agent, "id");
         self.pending.remove(&(
             id.into(),
@@ -576,7 +717,7 @@ impl Engine {
                         }
                     }
                     Effect::Poll => monitor(&mut p, i, &r),
-                    Effect::Reconcile => unreachable!(),
+                    Effect::Reconcile | Effect::Collaborate(_) => unreachable!(),
                 }
             }
             self.store.put(&p)
@@ -585,12 +726,45 @@ impl Engine {
         Ok(jobs)
     }
 
+    fn prepare(&self, p: &Value) -> Result<Job> {
+        let w = &p["workflow"];
+        ensure!(w["brief"] == p["brief"], "Brief changed.");
+        workflow::check_team(p)?;
+        let actor = s(w, "actor");
+        let role = self.role(p, actor)?;
+        let request = collaboration::request(p, &role)?;
+        Ok(Job::new(
+            p,
+            index(p, actor)?,
+            Effect::Collaborate(Box::new(request)),
+        ))
+    }
+
     pub fn tick(&mut self, at: u64) -> Result<Vec<Job>> {
         let mut jobs = vec![];
         for id in self.ticking.clone() {
             let mut p = self.store.get(&id)?;
             let mut changed = workflow::active(&p);
-            if changed {
+            if changed && workflow::collaborative(&p["workflow"]["brief"]) {
+                let run = s(&p["workflow"], "id");
+                if !collaboration::within_limits(&p["workflow"], at) {
+                    self.cancel(run);
+                    collaboration::block(&mut p, "Time or turn limit reached");
+                } else if self.flights.contains_key(run) {
+                    changed = false;
+                } else {
+                    match self.prepare(&p) {
+                        Ok(job) => {
+                            jobs.push(job);
+                            changed = false;
+                        }
+                        Err(_) => collaboration::block(
+                            &mut p,
+                            "Cannot prepare turn · review saved roles, team and brief",
+                        ),
+                    }
+                }
+            } else if changed {
                 workflow::advance(&mut p);
             }
             for i in 0..rows(&p, "agents").len() {
@@ -782,3 +956,6 @@ fn monitor(p: &mut Value, i: usize, r: &Value) {
         report(p, i, next, message);
     }
 }
+
+#[cfg(test)]
+mod collaboration_tests;
