@@ -1,6 +1,6 @@
 use super::*;
 
-fn field(ui: &mut Ui, form: &mut Value, key: &str, label: &str, lines: usize) {
+pub(super) fn field(ui: &mut Ui, form: &mut Value, key: &str, label: &str, lines: usize) {
     if !label.is_empty() {
         ui.label(label);
     }
@@ -22,7 +22,7 @@ fn field(ui: &mut Ui, form: &mut Value, key: &str, label: &str, lines: usize) {
         form[key] = json!(value);
     }
 }
-fn choice(ui: &mut Ui, form: &mut Value, key: &str, options: &[(String, String)]) {
+pub(super) fn choice(ui: &mut Ui, form: &mut Value, key: &str, options: &[(String, String)]) {
     let selected = s(form, key);
     let text = options
         .iter()
@@ -82,6 +82,7 @@ impl App {
 
     pub(super) fn inspect(&mut self, ui: &mut Ui, p: &Value, conn: &Value) {
         match self.selected.as_str() {
+            "workflow" => self.workflow_panel(ui, p),
             "settings" => self.settings(ui, p, conn),
             "mail" => self.mail(ui, p),
             "meeting" | "pod" => self.boards(ui, p),
@@ -151,6 +152,17 @@ impl App {
             ui.colored_label(if attention(a) { RUST } else { TEAL }, s(a, "output"));
         }
         ui.separator();
+        if a["phase"] == "workflow" {
+            if primary(ui, "View team workflow") {
+                self.selected = "workflow".into();
+            }
+            self.stop_workflow(ui, &p["workflow"]);
+            small(
+                ui,
+                "Direct work and queued items stay separate. Stop the workflow to take over.",
+            );
+            return;
+        }
         title(ui, "Dispatch work");
         small(
             ui,
@@ -260,8 +272,8 @@ impl App {
                 "Use a dedicated approval-required thread. Stop live work in T3."
             };
             self.confirm(cmd,key,if kind=="steer"{"Steer live run"}else{"Run in T3"},format!(
-                "This may cost money. Verify the account, history and tools in T3. {warning}\n\n{} / {}  ·  {}\n{} / {}\n{target}\n\nTask\n{text}\n\nSaved role · {}\n{}\n\nProject notes\n{}\n\nAgent notes\n{}",
-                s(p,"name"),s(p,"t3Project"),s(a,"name"),s(a,"provider"),s(a,"model"),s(a,"role"),s(a,"instructions"),s(p,"memory"),s(a,"memory")));
+                "This may cost money. Verify the account, history and tools in T3. {warning}\n\n{} / {}  ·  {}\n{} / {}\n{target}\n\nTask\n{text}\n\nSaved role · {}\n{}\n\nShared brief\n{}\n\nProject notes\n{}\n\nAgent notes\n{}",
+                s(p,"name"),s(p,"t3Project"),s(a,"name"),s(a,"provider"),s(a,"model"),s(a,"role"),s(a,"instructions"),crate::workflow::describe(&p["brief"]),s(p,"memory"),s(a,"memory")));
         } else {
             self.send(cmd, key);
         }
