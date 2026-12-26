@@ -570,3 +570,149 @@ fn provider_metadata_cannot_hide_an_incomplete_or_mixed_response() {
     });
     assert!(result.is_err());
 }
+
+fn moderation_notice(metadata: Value) -> Value {
+    json!({"method":"turn/moderationMetadata","params":{
+        "threadId":"session","turnId":"turn","metadata":metadata
+    }})
+}
+
+#[test]
+fn opaque_moderation_metadata_and_encrypted_fields_never_become_output_or_requests() {
+    let (answer, requests) = exchange(|_| {});
+    for metadata in [
+        Value::Null,
+        json!("opaque"),
+        json!([{"method":"item/tool/requestUserInput","id":42}]),
+        json!({"generation":{"private":"synthetic details"},
+               "final_answer_moderation":{"item_id":"a","moderated":false,"display":null},
+               "record":{"action":"blocked"}}),
+    ] {
+        let (result, sent) = exchange(|messages| {
+            messages[10]["params"]["item"]["moderation"] = json!({
+                "moderated":false,"display":null,"promptWellbeingResults":[
+                    {"inputItemId":"input","labels":[],"scores":{"synthetic":0.1}}
+                ]
+            });
+            messages[14]["params"]["turn"]["items"][0] = messages[10]["params"]["item"].clone();
+            messages[11]["params"]["item"]["encrypted_content"] = json!("synthetic opaque bytes");
+            messages.insert(10, moderation_notice(metadata));
+        });
+        assert_eq!(&result.unwrap(), answer.as_ref().unwrap());
+        assert_eq!(sent, requests);
+    }
+}
+
+#[test]
+fn moderation_notifications_require_correlated_envelopes_and_cannot_override_restrictions() {
+    let notice = moderation_notice(json!({"generation":{}}));
+    let mut missing = notice.clone();
+    missing["params"]
+        .as_object_mut()
+        .unwrap()
+        .remove("metadata");
+    let mut invalid = vec![missing];
+    for (field, value) in [
+        ("threadId", json!("other")),
+        ("turnId", json!("other")),
+        ("item", json!({"type":"function_call"})),
+    ] {
+        let mut changed = notice.clone();
+        changed["params"][field] = value;
+        invalid.push(changed);
+    }
+    for (field, value) in [("id", json!(123)), ("method", json!("turn/otherMetadata"))] {
+        let mut changed = notice.clone();
+        changed[field] = value;
+        invalid.push(changed);
+    }
+    for event in invalid {
+        let (result, _) = exchange(|messages| messages.insert(10, event));
+        assert!(result.is_err());
+    }
+    for decision in [
+        json!({"moderated":true,"display":null}),
+        json!({"moderated":false,"display":{"version":1,"mode":"hide"}}),
+        json!({"moderated":false,"display":{"version":1,"mode":"block"}}),
+    ] {
+        let (result, _) = exchange(|messages| {
+            messages[10]["params"]["item"]["moderation"] = decision.clone();
+            messages[14]["params"]["turn"]["items"][0] = messages[10]["params"]["item"].clone();
+            messages.insert(10, notice.clone());
+        });
+        assert!(result.is_err());
+        let (result, _) = exchange(|messages| {
+            let mut marker = decision;
+            marker["item_id"] = json!("a");
+            messages.insert(
+                10,
+                moderation_notice(json!({"final_answer_moderation":marker})),
+            );
+        });
+        assert!(result.is_err());
+    }
+}
+
+#[test]
+fn config_warning_stops_preflight_or_turn_without_exposing_diagnostics() {
+    for index in [1, 10] {
+        let (result, sent) = exchange(|messages| {
+            messages.insert(
+                index,
+                json!({"method":"configWarning","params":{"summary":"private diagnostic"}}),
+            );
+        });
+        let error = result.unwrap_err();
+        assert_eq!(error.to_string(), CONFIG);
+        assert_eq!(failure(&error), CONFIG);
+        if index == 1 {
+            assert!(!json!(sent).to_string().contains("private synthetic brief"));
+        }
+    }
+}
+
+#[test]
+fn invalid_delivery_or_moderation_stops_the_turn() {
+    for (field, value) in [
+        ("delivery", json!("async")),
+        ("moderation", json!({"moderated":"false"})),
+        (
+            "moderation",
+            json!({"moderated":false,"display":{"mode":"unknown"}}),
+        ),
+    ] {
+        let (result, _) = exchange(|messages| {
+            messages[10]["params"]["item"][field] = value;
+            messages[14]["params"]["turn"]["items"][0] = messages[10]["params"]["item"].clone();
+        });
+        assert!(result.is_err(), "{field}");
+    }
+}
+
+#[test]
+fn encrypted_metadata_cannot_replace_plaintext_or_introduce_an_action() {
+    for field in [
+        "encrypted_content",
+        "content",
+        "tool_calls",
+        "recipient",
+        "channel",
+    ] {
+        let (result, _) = exchange(|messages| {
+            let raw = &mut messages[11]["params"]["item"];
+            raw["encrypted_content"] = json!("opaque");
+            raw[field] = match field {
+                "encrypted_content" => json!({"call":"synthetic"}),
+                "content" => json!([{"type":"encrypted_content","encrypted_content":"opaque"}]),
+                _ => json!("unexpected"),
+            };
+        });
+        assert!(result.is_err(), "{field}");
+    }
+    let (result, _) = exchange(|messages| {
+        let raw = &mut messages[11]["params"]["item"];
+        raw["encrypted_content"] = json!("opaque");
+        raw["content"][0]["text"] = json!("different");
+    });
+    assert!(result.is_err());
+}

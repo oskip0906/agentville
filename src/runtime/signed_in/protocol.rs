@@ -169,20 +169,41 @@ fn routing_ready(params: &Value) -> bool {
             ))
 }
 
-// Codex preserves empty provider metadata arrays on sampled text. Require
-// exactly one text part and compare it verbatim with the completed message.
-fn raw_answer_matches(raw: &Value, text: &str) -> bool {
+// Codex may attach opaque encrypted metadata to a plaintext message. Keep
+// only the single output_text part for comparison with the completed item.
+fn raw_answer_text(raw: &Value) -> Result<&str> {
     let Some([part]) = raw["content"].as_array().map(Vec::as_slice) else {
-        return false;
+        bail!(INVALID);
     };
-    raw.get("status").is_none_or(|v| v == "completed")
-        && only_fields(part, &["type", "text", "annotations", "logprobs"])
-        && part["type"] == "output_text"
-        && part["text"] == text
-        && ["annotations", "logprobs"].iter().all(|key| {
-            part.get(key)
-                .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
-        })
+    ensure!(
+        raw.get("status").is_none_or(|v| v == "completed")
+            && (raw["encrypted_content"].is_null() || raw["encrypted_content"].is_string())
+            && only_fields(part, &["type", "text", "annotations", "logprobs"])
+            && part["type"] == "output_text"
+            && ["annotations", "logprobs"].iter().all(|key| {
+                part.get(key)
+                    .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+            }),
+        INVALID
+    );
+    part["text"]
+        .as_str()
+        .filter(|s| s.len() <= TEXT_LIMIT)
+        .context(INVALID)
+}
+
+fn restricted(decision: &Value) -> bool {
+    decision["moderated"] == true
+        || matches!(decision["display"]["mode"].as_str(), Some("hide" | "block"))
+}
+
+fn unmoderated(decision: &Value) -> bool {
+    decision.is_null()
+        || (only_fields(
+            decision,
+            &["moderated", "display", "promptWellbeingResults"],
+        ) && decision["moderated"] == false
+            && (decision["display"].is_null() || decision["display"]["mode"] == "show"))
 }
 
 // Reject server requests (approval, tool, elicitation, token, etc.) immediately.
@@ -204,6 +225,7 @@ impl Rpc<'_> {
                 INVALID
             );
             match msg["method"].as_str() {
+                Some("configWarning") => bail!(CONFIG),
                 Some("remoteControl/status/changed") if msg["params"]["status"] == "disabled" => (),
                 Some("account/rateLimits/updated") => (),
                 Some("account/updated") => {
@@ -366,9 +388,12 @@ impl Rpc<'_> {
             let item = &p["item"];
             match method {
                 "turn/moderationMetadata" => {
+                    // v2 metadata is arbitrary JSON. A known restriction can
+                    // veto the turn, but nothing here can authorize an answer.
                     ensure!(
                         only_fields(p, &["threadId", "turnId", "metadata"])
-                            && p["metadata"] == json!({"presentation":"inline"}),
+                            && p.get("metadata").is_some()
+                            && !restricted(&p["metadata"]["final_answer_moderation"]),
                         INVALID
                     );
                 }
@@ -393,8 +418,8 @@ impl Rpc<'_> {
                                 ]
                             ) && item["questions"].is_null()
                                 && item["memoryCitation"].is_null()
-                                && (item["moderation"].is_null()
-                                    || item["moderation"]["moderated"] == false)
+                                && item["delivery"].is_null()
+                                && unmoderated(&item["moderation"])
                                 && (item["phase"].is_null() || item["phase"] == "final_answer"),
                             INVALID
                         );
@@ -444,12 +469,17 @@ impl Rpc<'_> {
                                     "status",
                                     "phase",
                                     "content",
+                                    "encrypted_content",
                                     "internal_chat_message_metadata_passthrough"
                                 ]
                             ),
                             INVALID
                         );
-                        raw = Some(item.clone());
+                        raw = Some((
+                            id(&item["id"])?.to_owned(),
+                            item["phase"].clone(),
+                            raw_answer_text(item)?.to_owned(),
+                        ));
                     }
                     _ => bail!(INVALID),
                 },
@@ -468,13 +498,10 @@ impl Rpc<'_> {
                 "turn/completed" if verified && turn["status"] == "completed" => {
                     let item = answer.context(INVALID)?;
                     ensure!(turn["items"] == json!([item]), INVALID);
-                    let raw = raw.context(INVALID)?;
+                    let (raw_id, phase, raw_text) = raw.context(INVALID)?;
                     let text = item["text"].as_str().context(INVALID)?;
                     ensure!(
-                        text.len() <= TEXT_LIMIT
-                            && id(&raw["id"])? == item["id"]
-                            && raw["phase"] == item["phase"]
-                            && raw_answer_matches(&raw, text),
+                        item["id"] == raw_id && item["phase"] == phase && raw_text == text,
                         INVALID
                     );
                     let mut output: Value =
