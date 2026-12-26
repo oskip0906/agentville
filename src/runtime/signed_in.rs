@@ -275,6 +275,7 @@ fn run(
     thread::Builder::new().spawn(move || {
         let mut reader = BufReader::new(stdout.take(2 * 1024 * 1024));
         let mut rpc = Rpc {
+            routing_ready: false,
             stdin: &mut stdin,
             reader: &mut reader,
             authorize: &|| {
@@ -301,6 +302,7 @@ fn run(
 }
 
 struct Rpc<'a> {
+    routing_ready: bool,
     stdin: &'a mut dyn Write,
     reader: &'a mut dyn BufRead,
     authorize: &'a dyn Fn() -> Result<()>,

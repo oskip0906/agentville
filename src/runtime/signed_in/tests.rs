@@ -69,6 +69,7 @@ fn exchange(change: impl FnOnce(&mut Vec<Value>)) -> (Result<Value>, Vec<Value>)
             .collect::<String>(),
     );
     let mut rpc = Rpc {
+        routing_ready: false,
         stdin: &mut sent,
         reader: &mut stream,
         authorize: &|| Ok(()),
@@ -357,6 +358,7 @@ fn rejects_truncated_or_oversized_input_and_checks_cancellation_before_write() {
         let mut sent = Vec::new();
         let mut reader = Cursor::new(invalid);
         let mut rpc = Rpc {
+            routing_ready: false,
             stdin: &mut sent,
             reader: &mut reader,
             authorize: &|| bail!("Cancelled"),
@@ -426,4 +428,145 @@ fn launcher_passes_only_isolated_settings_and_no_credentials() -> Result<()> {
     assert_eq!(failure(&anyhow::anyhow!(ACCOUNT)), ACCOUNT);
     assert!(!failure(&anyhow::anyhow!("private test details")).contains("private test details"));
     Ok(())
+}
+
+fn routing_ready() -> Value {
+    json!({"method":"account/updated","emittedAtMs":1,"params":{
+        "authMode":"chatgpt","planType":"plus","reason":"workspaceRoutingReady"
+    }})
+}
+
+#[test]
+fn routing_discovery_can_finish_on_either_side_of_account_read() {
+    for index in [1, 4, 5, 6, 9] {
+        let (result, sent) = exchange(|messages| messages.insert(index, routing_ready()));
+        assert_eq!(result.unwrap()["answer"]["action"], "contribute");
+        assert_eq!(
+            sent.iter()
+                .filter(|r| r["method"] == "account/read")
+                .count(),
+            1
+        );
+        assert_eq!(
+            sent.iter().filter(|r| r["method"] == "turn/start").count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn readiness_cannot_replace_account_checks_or_mask_account_changes() {
+    for key in ["authMethod", "type", "backendOrigin"] {
+        let (result, sent) = exchange(|messages| {
+            let field = match key {
+                "authMethod" => &mut messages[3]["result"]["authMethod"],
+                "type" => &mut messages[4]["result"]["account"]["type"],
+                _ => &mut messages[4]["result"]["workspaceRouting"]["backendOrigin"],
+            };
+            *field = json!("wrong");
+            messages.insert(3, routing_ready());
+        });
+        assert!(result.is_err());
+        assert!(!json!(sent).to_string().contains("private synthetic brief"));
+    }
+    for (key, value) in [
+        ("authMode", json!("apikey")),
+        ("authMode", json!("chatgptAuthTokens")),
+        ("authMode", Value::Null),
+        ("reason", Value::Null),
+        ("reason", json!("unknown")),
+        ("planType", json!({"request":"change"})),
+        ("planType", json!("custom")),
+        ("accountId", json!("other")),
+        ("backendOrigin", json!("https://example.invalid")),
+    ] {
+        let mut notice = routing_ready();
+        notice["params"][key] = value;
+        for index in [4, 5, 9] {
+            let (result, sent) = exchange(|messages| messages.insert(index, notice.clone()));
+            assert!(result.is_err(), "{key}");
+            if index < 9 {
+                assert!(!json!(sent).to_string().contains("private synthetic brief"));
+            }
+        }
+    }
+    let (result, sent) = exchange(|messages| {
+        messages.insert(4, routing_ready());
+        messages.insert(6, routing_ready());
+    });
+    assert!(result.is_err());
+    assert!(!json!(sent).to_string().contains("private synthetic brief"));
+    let (result, sent) = exchange(|messages| {
+        let mut request = routing_ready();
+        request["id"] = json!(5);
+        messages.insert(4, request);
+    });
+    assert!(result.is_err());
+    assert_eq!(sent.last().unwrap()["method"], "account/read");
+}
+
+#[test]
+fn streamed_reasoning_and_completed_text_preserve_only_the_answer_and_usage() {
+    let (result, _) = exchange(|messages| {
+        let raw = &mut messages[11]["params"]["item"];
+        raw["status"] = json!("completed");
+        raw["content"][0]["annotations"] = json!([]);
+        raw["content"][0]["logprobs"] = json!([]);
+        let text = messages[10]["params"]["item"]["text"].clone();
+        messages[9]["params"]["item"]["text"] = json!("");
+        messages.insert(
+            10,
+            json!({"method":"item/agentMessage/delta",
+            "params":{"threadId":"session","turnId":"turn","itemId":"a","delta":text}}),
+        );
+        let event = |method: &str, mut params: Value| {
+            params["threadId"] = json!("session");
+            params["turnId"] = json!("turn");
+            json!({"method":method,"params":params})
+        };
+        messages.splice(9..9, [
+            event("turn/moderationMetadata", json!({"metadata":{"presentation":"inline"}})),
+            event("item/started", json!({"item":{"type":"reasoning","id":"rs","summary":[],"content":[]}})),
+            event("item/reasoning/summaryPartAdded",json!({"itemId":"rs","summaryIndex":0})),
+            event("item/reasoning/summaryTextDelta",json!({"itemId":"rs","summaryIndex":0,"delta":"synthetic"})),
+            event("item/completed",json!({"item":{"type":"reasoning","id":"rs","summary":["synthetic"],"content":[]}})),
+            event("rawResponseItem/completed",json!({"item":{"type":"reasoning","id":"rs",
+                "summary":[{"type":"summary_text","text":"synthetic"}],"content":null,"encrypted_content":"opaque"}})),
+        ]);
+    });
+    assert_eq!(
+        result.unwrap(),
+        json!({"answer":{"action":"contribute","text":"A pear tree."},
+        "usage":{"inputTokens":2048,"cachedInputTokens":1024,"outputTokens":45}})
+    );
+}
+
+#[test]
+fn provider_metadata_cannot_hide_an_incomplete_or_mixed_response() {
+    for (field, value) in [
+        ("status", json!("in_progress")),
+        ("annotations", json!([{"type":"url_citation"}])),
+        ("logprobs", json!({})),
+        ("tool_call", json!({})),
+    ] {
+        let (result, _) = exchange(|messages| {
+            let raw = &mut messages[11]["params"]["item"];
+            if field == "status" {
+                raw[field] = value;
+            } else {
+                raw["content"][0][field] = value;
+            }
+        });
+        assert!(result.is_err(), "{field}");
+    }
+    let (result, _) = exchange(|messages| {
+        messages[10]["params"]["item"]["moderation"] = json!({"moderated":true});
+        messages[14]["params"]["turn"]["items"][0] = messages[10]["params"]["item"].clone();
+    });
+    assert!(result.is_err());
+    let (result, _) = exchange(|messages| {
+        messages.insert(9,json!({"method":"turn/moderationMetadata","params":{"threadId":"session","turnId":"turn",
+            "metadata":{"presentation":"inline","final_answer_moderation":{"moderated":true}}}}));
+    });
+    assert!(result.is_err());
 }

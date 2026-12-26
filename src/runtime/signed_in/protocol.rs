@@ -131,6 +131,60 @@ fn settings(v: &Value, cwd: &str, sandbox: &str) -> Result<()> {
     Ok(())
 }
 
+// 0.180.0 starts discovery at initialize and sends this notification only
+// for the same authenticated owner. It can race account/read and never
+// substitutes for that response. Accept only the pinned v2 payload.
+fn routing_ready(params: &Value) -> bool {
+    only_fields(params, &["authMode", "reason", "planType"])
+        && params["authMode"] == "chatgpt"
+        && params["reason"] == "workspaceRoutingReady"
+        && (params["planType"].is_null()
+            || matches!(
+                params["planType"].as_str(),
+                Some(
+                    "free"
+                        | "go"
+                        | "plus"
+                        | "pro"
+                        | "prolite"
+                        | "promax"
+                        | "team"
+                        | "self_serve_business_prolite"
+                        | "self_serve_business_usage_based"
+                        | "business"
+                        | "ent26"
+                        | "hc_consumption"
+                        | "law"
+                        | "finserv"
+                        | "enterprise_cbp_automation"
+                        | "enterprise_cbp_usage_based"
+                        | "enterprise"
+                        | "edu"
+                        | "edu_plus"
+                        | "edu_pro"
+                        | "sci"
+                        | "sci_plus"
+                        | "unknown"
+                )
+            ))
+}
+
+// Codex preserves empty provider metadata arrays on sampled text. Require
+// exactly one text part and compare it verbatim with the completed message.
+fn raw_answer_matches(raw: &Value, text: &str) -> bool {
+    let Some([part]) = raw["content"].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    raw.get("status").is_none_or(|v| v == "completed")
+        && only_fields(part, &["type", "text", "annotations", "logprobs"])
+        && part["type"] == "output_text"
+        && part["text"] == text
+        && ["annotations", "logprobs"].iter().all(|key| {
+            part.get(key)
+                .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+        })
+}
+
 // Reject server requests (approval, tool, elicitation, token, etc.) immediately.
 // No error bodies, diagnostic strings, account identifiers or raw events escape.
 impl Rpc<'_> {
@@ -152,6 +206,13 @@ impl Rpc<'_> {
             match msg["method"].as_str() {
                 Some("remoteControl/status/changed") if msg["params"]["status"] == "disabled" => (),
                 Some("account/rateLimits/updated") => (),
+                Some("account/updated") => {
+                    ensure!(
+                        !self.routing_ready && routing_ready(&msg["params"]),
+                        ACCOUNT
+                    );
+                    self.routing_ready = true;
+                }
                 _ => return Ok(msg),
             }
         }
@@ -304,6 +365,13 @@ impl Rpc<'_> {
             }
             let item = &p["item"];
             match method {
+                "turn/moderationMetadata" => {
+                    ensure!(
+                        only_fields(p, &["threadId", "turnId", "metadata"])
+                            && p["metadata"] == json!({"presentation":"inline"}),
+                        INVALID
+                    );
+                }
                 "item/started" | "item/completed" => match item["type"].as_str() {
                     Some("userMessage" | "reasoning") => (),
                     Some("agentMessage") if answer.is_none() => {
@@ -325,6 +393,8 @@ impl Rpc<'_> {
                                 ]
                             ) && item["questions"].is_null()
                                 && item["memoryCitation"].is_null()
+                                && (item["moderation"].is_null()
+                                    || item["moderation"]["moderated"] == false)
                                 && (item["phase"].is_null() || item["phase"] == "final_answer"),
                             INVALID
                         );
@@ -371,6 +441,7 @@ impl Rpc<'_> {
                                     "type",
                                     "id",
                                     "role",
+                                    "status",
                                     "phase",
                                     "content",
                                     "internal_chat_message_metadata_passthrough"
@@ -403,7 +474,7 @@ impl Rpc<'_> {
                         text.len() <= TEXT_LIMIT
                             && id(&raw["id"])? == item["id"]
                             && raw["phase"] == item["phase"]
-                            && raw["content"] == json!([{"type":"output_text","text":text}]),
+                            && raw_answer_matches(&raw, text),
                         INVALID
                     );
                     let mut output: Value =
