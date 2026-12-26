@@ -123,6 +123,9 @@ mod linux {
             SYS_execve,
             SYS_exit,
             SYS_exit_group,
+            // bwrap applies this filter to its namespace init too. It must
+            // reap Python. Python cannot create children of its own.
+            SYS_wait4,
             SYS_read,
             SYS_write,
             SYS_writev,
@@ -295,8 +298,10 @@ mod linux {
                 "--assert-userns-disabled",
                 "--cap-drop",
                 "ALL",
+                // Keep bwrap as namespace PID 1. A security profile change
+                // on exec can clear Python's parent-death signal. The init
+                // never execs, and its death tears down the PID namespace.
                 "--die-with-parent",
-                "--as-pid-1",
                 "--clearenv",
                 "--hostname",
                 "sandbox",
@@ -331,8 +336,8 @@ mod linux {
         let result = collect(&mut child, cancel);
         if result.is_err() {
             // collect never returns an error after reaping. Our session
-            // leader therefore still owns this process group. PID 1 cannot
-            // fork or change groups, and dies with the bwrap monitor.
+            // leader therefore still owns this process group. Kill the
+            // monitor, namespace init and interpreter together.
             unsafe {
                 libc::kill(-(child.id() as i32), libc::SIGKILL);
             }
@@ -502,7 +507,7 @@ mod tests {
     fn real_isolation() {
         let code = r#"
 import fcntl, os, socket, sys
-assert os.getpid() == 1 and os.getcwd() == '/work'
+assert os.getpid() == 2 and os.getcwd() == '/work'
 assert set(os.environ) <= {'PWD', 'LC_CTYPE'}, os.environ.keys()
 assert set(os.listdir('/')) <= {'usr', 'lib', 'lib64', 'work'}
 assert os.listdir('/usr/bin') == ['python3']
@@ -531,6 +536,99 @@ else: raise AssertionError('no memory limit')
 print('sealed')
 "#;
         assert_eq!(jailed(code).unwrap(), (true, "sealed\n".into()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires real Bubblewrap, user namespaces and distro CPython"]
+    fn real_parent_exit() {
+        use std::{
+            fs,
+            io::Read,
+            os::unix::process::ExitStatusExt,
+            process::{Command, Stdio},
+            thread,
+            time::{Duration, Instant},
+        };
+
+        // Run the actual sandbox in a disposable app process. EOF on its
+        // control pipe lets it exit normally with the worker still running.
+        const CHILD: &str = "AGENTVILLE_TEST_SANDBOX_PARENT";
+        if std::env::var_os(CHILD).is_some() {
+            thread::spawn(|| {
+                let _ = jailed("import time; time.sleep(5)");
+                std::process::exit(1); // Check ended before the parent exited.
+            });
+            assert_eq!(std::io::stdin().read(&mut [0]).unwrap(), 0);
+            return;
+        }
+
+        // Inspect only this test's descendants from the host. Wait for
+        // sleeping Python, which proves exec and jail setup have completed.
+        fn sleeping_tree(pid: u32) -> Option<Vec<u32>> {
+            let mut tree = Vec::new();
+            let mut current = pid;
+            loop {
+                let tasks = fs::read_dir(format!("/proc/{current}/task")).ok()?;
+                current = tasks.flatten().find_map(|task| {
+                    fs::read_to_string(task.path().join("children"))
+                        .ok()?
+                        .split_whitespace()
+                        .next()?
+                        .parse()
+                        .ok()
+                })?;
+                tree.push(current);
+                let stat = fs::read_to_string(format!("/proc/{current}/stat")).ok()?;
+                if stat.contains("(python3) S ") {
+                    return Some(tree);
+                }
+            }
+        }
+
+        for crash in [true, false] {
+            let mut app = Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "sandbox::tests::real_parent_exit"])
+                .env(CHILD, "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let tree = loop {
+                if let Some(tree) = sleeping_tree(app.id()) {
+                    break tree;
+                }
+                assert!(app.try_wait().unwrap().is_none(), "sandbox exited early");
+                assert!(Instant::now() < deadline, "Python never reached sleep");
+                thread::sleep(Duration::from_millis(5));
+            };
+            if crash {
+                app.kill().unwrap();
+                assert_eq!(app.wait().unwrap().signal(), Some(libc::SIGKILL));
+            } else {
+                drop(app.stdin.take());
+                assert!(app.wait().unwrap().success());
+            }
+            let deadline = Instant::now() + Duration::from_secs(1);
+            for pid in tree {
+                loop {
+                    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+                        Ok(stat) if stat.contains(") Z ") => break, // Awaiting host reaping.
+                        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {
+                            break;
+                        }
+                        Err(e) => panic!("cannot inspect PID {pid}: {e}"),
+                        Ok(_) => {}
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "surviving PID {pid}, crash={crash}"
+                    );
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
     }
 
     #[cfg(target_os = "linux")]
