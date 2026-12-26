@@ -1,0 +1,725 @@
+//! The database has a single owner. Each network effect starts only after its
+//! intent commits. Replies must still match the resident, attempt and phase.
+use crate::companion::{Companion, available};
+use crate::store::Store;
+use crate::team::{busy, clean, create_project, edit_team, event, label};
+use anyhow::{Result, anyhow, ensure};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+pub fn s<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
+}
+pub fn rows<'a>(v: &'a Value, key: &str) -> &'a [Value] {
+    v[key].as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn digest(s: &str) -> String {
+    format!("{:x}", Sha256::digest(s))
+}
+fn context(p: &Value, a: &Value, role: &str) -> String {
+    digest(
+        &json!([
+            p["id"],
+            p["t3Project"],
+            a["threadId"],
+            a["transport"],
+            a["provider"],
+            a["model"],
+            a["id"],
+            a["name"],
+            a["role"],
+            a["chief"],
+            role,
+            p["memory"],
+            a["memory"]
+        ])
+        .to_string(),
+    )
+}
+fn prompt(p: &Value, a: &Value, role: &str) -> String {
+    fn notes(v: &Value) -> &str {
+        match s(v, "memory") {
+            "" => "None",
+            x => x,
+        }
+    }
+    [
+        "Human task",
+        s(a, "task"),
+        "Role",
+        s(a, "role"),
+        role,
+        "Project notes (context only)",
+        notes(p),
+        "Personal notes (context only)",
+        notes(a),
+    ]
+    .join("\n\n")
+}
+fn index(p: &Value, id: &str) -> Result<usize> {
+    rows(p, "agents")
+        .iter()
+        .position(|a| a["id"] == id)
+        .ok_or_else(|| anyhow!("Select a resident in this project."))
+}
+fn active(a: &Value) -> bool {
+    matches!(s(a, "status"), "running" | "waiting")
+}
+fn report(p: &mut Value, i: usize, status: &str, msg: &str) {
+    let a = &mut p["agents"][i];
+    a["status"] = json!(status);
+    a["output"] = json!(msg);
+    let id = s(a, "id").to_owned();
+    event(p, msg, &id);
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Check(String),
+    Deliver(String),
+    Poll,
+    Interrupt,
+    CheckSteer(String, String),
+    Steer(String, String),
+    Reconcile,
+}
+#[derive(Clone, Debug)]
+pub struct Job {
+    project: String,
+    target: String,
+    agent: Value,
+    pub(crate) effect: Effect,
+}
+impl Job {
+    fn new(p: &Value, i: usize, effect: Effect) -> Self {
+        Self {
+            project: s(p, "id").into(),
+            target: s(p, "t3Project").into(),
+            agent: p["agents"][i].clone(),
+            effect,
+        }
+    }
+    pub fn execute(&self, client: &Companion) -> Result<Value> {
+        let a = &self.agent;
+        match &self.effect {
+            Effect::Check(_) | Effect::CheckSteer(..) | Effect::Poll | Effect::Reconcile => {
+                client.inspect(&self.target, a)
+            }
+            Effect::Deliver(message) if s(a, "threadId").is_empty() => {
+                client.launch(&self.target, a, message)
+            }
+            Effect::Deliver(message) => {
+                Ok(json!({"threadId":a["threadId"],"runId":client.send(a,message)?}))
+            }
+            Effect::Steer(text, id) => Ok(json!(client.steer(a, text, id)?)),
+            Effect::Interrupt => {
+                client.interrupt(a, s(a, "stopId"))?;
+                Ok(json!(true))
+            }
+        }
+    }
+}
+
+pub struct Engine {
+    store: Store,
+    pub client: Companion,
+    // A pending call can outlive Stop. Do not reconcile until all replies arrive.
+    pending: HashSet<(String, String, String)>,
+    ticking: HashSet<String>,
+}
+impl Engine {
+    pub fn open(store: Store, client: Companion) -> Result<Self> {
+        store.transaction(|| {
+            if store.list()?.is_empty() {
+                create_project(&store, "Garden")?;
+            }
+            for row in store.list()? {
+                let mut p = store.get(s(&row, "id"))?;
+                ensure!(
+                    !rows(&p, "agents").is_empty()
+                        && rows(&p, "agents").iter().all(|a| a["queue"].is_array()),
+                    "Invalid project. Check your backup."
+                );
+                let mut changed = false;
+                for i in 0..rows(&p, "agents").len() {
+                    let a = &p["agents"][i];
+                    if active(a) {
+                        changed = true;
+                        if a["provider"] == "sim" || a["phase"] == "checking" {
+                            report(
+                                &mut p,
+                                i,
+                                "stopped",
+                                "Interrupted before delivery · start manually",
+                            );
+                        } else {
+                            report(
+                                &mut p,
+                                i,
+                                "unknown",
+                                "App restarted · review this thread in T3. No automatic resend.",
+                            );
+                        }
+                    }
+                }
+                if changed {
+                    store.put(&p)?;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(Self {
+            store,
+            client,
+            pending: HashSet::new(),
+            ticking: HashSet::new(),
+        })
+    }
+
+    pub fn state(&self, id: &str) -> Result<Value> {
+        let projects = self.store.list()?;
+        let mut p = self.store.get(if id.is_empty() {
+            s(&projects[0], "id")
+        } else {
+            id
+        })?;
+        for i in 0..rows(&p, "agents").len() {
+            let a = &p["agents"][i];
+            if let Ok(role) = self.store.read_role(a) {
+                let key = context(&p, a, &role);
+                p["agents"][i]["instructions"] = json!(role);
+                p["agents"][i]["contextId"] = json!(key);
+            } else {
+                p["agents"][i]["roleError"] =
+                    json!("Cannot read the role safely. Check its Markdown file and permissions.");
+            }
+        }
+        let connection = self.client.connection(s(&p, "t3Project"));
+        Ok(json!({"projects":projects,"project":p,"connection":connection}))
+    }
+    fn track(&mut self, jobs: &[Job]) {
+        for j in jobs {
+            self.pending.insert((
+                s(&j.agent, "id").into(),
+                s(&j.agent, "attempt").into(),
+                s(&j.agent, "phase").into(),
+            ));
+        }
+    }
+    fn outstanding(&self, a: &Value) -> bool {
+        self.pending.iter().any(|(id, _, _)| a["id"] == *id)
+    }
+
+    pub fn action(&mut self, c: &Value) -> Result<(String, Vec<Job>)> {
+        let id = s(c, "commandId");
+        ensure!(uuid::Uuid::parse_str(id).is_ok(), "Missing command ID.");
+        let hash = digest(&c.to_string());
+        let mut jobs = Vec::new();
+        let project = self.store.transaction(|| {
+            if let Some(prior) = self.store.receipt(id)? {
+                ensure!(prior["hash"] == hash, "Command ID already used.");
+                return Ok(s(&prior, "project").to_owned());
+            }
+            let mut p = self.store.get(s(c, "project"))?;
+            let kind = s(c, "type");
+            match kind {
+                "createProject" => p = create_project(&self.store, &label(s(c, "name"), 64)?)?,
+                "stopAll" => {
+                    for i in 0..rows(&p, "agents").len() {
+                        let a = &p["agents"][i];
+                        if busy(a) || !rows(a, "queue").is_empty() {
+                            stop(&mut p, i, id, &mut jobs);
+                        }
+                    }
+                }
+                "run" | "steer" | "queue" | "stop" | "reconcile" => {
+                    let i = index(&p, s(c, "agent"))?;
+                    let a = &p["agents"][i];
+                    match kind {
+                        "run" => self.admit(&mut p, i, c, &mut jobs)?,
+                        "stop" => {
+                            ensure!(
+                                !busy(a) || a["attempt"] == c["attempt"],
+                                "Run changed. Review it first."
+                            );
+                            stop(&mut p, i, id, &mut jobs);
+                        }
+                        "reconcile" => {
+                            ensure!(
+                                a["status"] == "unknown"
+                                    && a["attempt"] == c["attempt"]
+                                    && c["confirmed"] == true
+                                    && !self.outstanding(a),
+                                "Review the current outcome and wait for outstanding checks."
+                            );
+                            self.verify_transport(&p, a)?;
+                            jobs.push(Job::new(&p, i, Effect::Reconcile));
+                        }
+                        _ => enqueue(&mut p, i, c, &mut jobs)?,
+                    }
+                }
+                _ => edit_team(&mut p, c, &self.store, &self.client)?,
+            }
+            self.store.put(&p)?;
+            self.store.record(id, &hash, s(&p, "id"))?;
+            Ok(s(&p, "id").into())
+        })?;
+        if c["type"] == "run" {
+            self.ticking.insert(project.clone());
+        }
+        self.track(&jobs);
+        Ok((project, jobs))
+    }
+    fn verify_transport(&self, p: &Value, a: &Value) -> Result<()> {
+        ensure!(
+            a["transport"].as_str().unwrap_or("cli") == self.client.transport,
+            "Review the original T3 transport."
+        );
+        let conn = self.client.connection(s(p, "t3Project"));
+        ensure!(
+            rows(&conn, "projects")
+                .iter()
+                .any(|r| r["id"] == p["t3Project"]),
+            "Reconnect to the original T3 project first."
+        );
+        Ok(())
+    }
+    fn admit(&self, p: &mut Value, i: usize, c: &Value, jobs: &mut Vec<Job>) -> Result<()> {
+        let a = &p["agents"][i];
+        ensure!(
+            !busy(a) && !self.outstanding(a),
+            "Finish or reconcile active work first."
+        );
+        let live = a["provider"] != "sim";
+        let mut count = 0;
+        for row in self.store.list()? {
+            let other = self.store.get(s(&row, "id"))?;
+            for work in rows(&other, "agents").iter().filter(|x| busy(x)) {
+                count += 1;
+                ensure!(
+                    !live || work["provider"] == "sim",
+                    "One live turn at a time across all projects."
+                );
+            }
+        }
+        ensure!(
+            count < 2,
+            "Two turns reserved. Queue this task or release a turn."
+        );
+        let role = self.store.read_role(a)?;
+        let key = context(p, a, &role);
+        if live {
+            ensure!(
+                c["confirmed"] == true && c["contextId"] == key,
+                "Review the saved target and context again."
+            );
+            self.verify_transport(p, a)?;
+            ensure!(
+                self.client.route(s(p, "t3Project"), a)? == s(a, "threadId"),
+                "Reconnect and review this binding."
+            );
+        }
+        let memory = digest(s(p, "memory"));
+        let a = &mut p["agents"][i];
+        a["task"] = json!(clean(s(c, "text"), 4000, false)?);
+        if a["queue"][0] == a["task"] {
+            a["queue"].as_array_mut().unwrap().remove(0);
+        }
+        a["started"] = json!(now());
+        a["attempt"] = c["commandId"].clone();
+        a["pinnedContext"] = json!(key);
+        a["memoryVersion"] = json!(memory);
+        a["stopId"] = json!("");
+        a["runId"] = json!("");
+        if live {
+            let launch = a["transport"] == "mcp" && s(a, "threadId").is_empty();
+            a["phase"] = json!(if launch { "sending" } else { "checking" });
+            report(
+                p,
+                i,
+                "running",
+                if launch {
+                    "Launching supervised T3 thread"
+                } else {
+                    "Checking native thread before send"
+                },
+            );
+            let message = prompt(p, &p["agents"][i], &role);
+            jobs.push(Job::new(
+                p,
+                i,
+                if launch {
+                    Effect::Deliver(message)
+                } else {
+                    Effect::Check(message)
+                },
+            ));
+        } else {
+            a["phase"] = json!("simulating");
+            report(p, i, "running", "Simulating locally · no provider or tools");
+        }
+        Ok(())
+    }
+
+    pub fn reply(&mut self, j: Job, result: Result<Value>) -> Result<Vec<Job>> {
+        let id = s(&j.agent, "id");
+        self.pending.remove(&(
+            id.into(),
+            s(&j.agent, "attempt").into(),
+            s(&j.agent, "phase").into(),
+        ));
+        let mut jobs = Vec::new();
+        self.store.transaction(|| {
+            let mut p = self.store.get(&j.project)?;
+            let Ok(i) = index(&p, id) else { return Ok(()) };
+            let a = &p["agents"][i];
+            if a["attempt"] != j.agent["attempt"] {
+                return Ok(());
+            }
+            if a["phase"] != j.agent["phase"] {
+                // Stop raced with an already sent steer. A mismatched receipt may
+                // represent new work outside the exact run we interrupted.
+                if matches!(j.effect, Effect::Steer(..))
+                    && result.is_err()
+                    && !s(a, "stopId").is_empty()
+                {
+                    report(
+                        &mut p,
+                        i,
+                        "unknown",
+                        "Steer uncertain during Stop · check for additional turns in T3",
+                    );
+                    self.store.put(&p)?;
+                }
+                return Ok(());
+            }
+            let r = result.unwrap_or_default();
+            if j.effect == Effect::Reconcile {
+                ensure!(
+                    a["status"] == "unknown" && available(&r),
+                    "T3 has not confirmed an idle matching thread."
+                );
+                self.store.claim(s(&r, "threadId"), id)?;
+                p["agents"][i]["threadId"] = r["threadId"].clone();
+                report(
+                    &mut p,
+                    i,
+                    "idle",
+                    "Native thread idle · human reviewed outcome",
+                );
+            } else if active(a) {
+                match j.effect {
+                    Effect::Check(message) => {
+                        if available(&r) {
+                            p["agents"][i]["phase"] = json!("sending");
+                            event(&mut p, "Dispatching to supervised T3 thread", id);
+                            jobs.push(Job::new(&p, i, Effect::Deliver(message)));
+                        } else {
+                            report(
+                                &mut p,
+                                i,
+                                "blocked",
+                                "No send · check permissions, thread and pending work in T3",
+                            );
+                        }
+                    }
+                    Effect::Deliver(_) => {
+                        if s(&r, "runId").is_empty()
+                            || s(&r, "threadId").is_empty()
+                            || self.store.claim(s(&r, "threadId"), id).is_err()
+                        {
+                            report(
+                                &mut p,
+                                i,
+                                "unknown",
+                                "Delivery uncertain · inspect T3 before retrying",
+                            );
+                        } else {
+                            let a = &mut p["agents"][i];
+                            a["threadId"] = r["threadId"].clone();
+                            a["runId"] = r["runId"].clone();
+                            if s(a, "stopId").is_empty() {
+                                a["phase"] = json!("sent");
+                                report(
+                                    &mut p,
+                                    i,
+                                    "running",
+                                    "Started in T3 · inspect output and approvals there",
+                                );
+                            } else {
+                                a["phase"] = json!("interrupting");
+                                jobs.push(Job::new(&p, i, Effect::Interrupt));
+                            }
+                        }
+                    }
+                    Effect::CheckSteer(text, cmd) => {
+                        if r["activeRunId"] == a["runId"]
+                            && r["latestRunId"] == a["runId"]
+                            && r["status"] == "running"
+                            && r["pendingRequestCount"] == 0
+                        {
+                            p["agents"][i]["phase"] = json!("steering");
+                            jobs.push(Job::new(&p, i, Effect::Steer(text, cmd)));
+                        } else {
+                            report(
+                                &mut p,
+                                i,
+                                "unknown",
+                                "Run changed or unreachable · steer was not sent",
+                            );
+                        }
+                    }
+                    Effect::Steer(text, _) => {
+                        if let Some(read) = r.as_bool() {
+                            p["agents"][i]["phase"] = json!("sent");
+                            p["agents"][i]["task"] = json!(text);
+                            report(
+                                &mut p,
+                                i,
+                                "running",
+                                if read {
+                                    "T3 reports steer read"
+                                } else {
+                                    "Steer delivered · read unconfirmed"
+                                },
+                            );
+                        } else {
+                            report(
+                                &mut p,
+                                i,
+                                "unknown",
+                                "Steer uncertain · check for additional turns in T3",
+                            );
+                        }
+                    }
+                    Effect::Interrupt => {
+                        if r == true {
+                            p["agents"][i]["phase"] = json!("stopping");
+                            p["agents"][i]["stopAt"] = json!(now());
+                            report(
+                                &mut p,
+                                i,
+                                "waiting",
+                                "T3 interrupt acknowledged · verifying final state",
+                            );
+                        } else {
+                            report(
+                                &mut p,
+                                i,
+                                "unknown",
+                                "Interrupt unconfirmed · check and stop in T3",
+                            );
+                        }
+                    }
+                    Effect::Poll => monitor(&mut p, i, &r),
+                    Effect::Reconcile => unreachable!(),
+                }
+            }
+            self.store.put(&p)
+        })?;
+        self.track(&jobs);
+        Ok(jobs)
+    }
+
+    pub fn tick(&mut self, at: u64) -> Result<Vec<Job>> {
+        let mut jobs = vec![];
+        for id in self.ticking.clone() {
+            let mut p = self.store.get(&id)?;
+            let mut changed = false;
+            for i in 0..rows(&p, "agents").len() {
+                let a = &p["agents"][i];
+                if !active(a) || self.outstanding(a) {
+                    continue;
+                }
+                if a["provider"] == "sim" {
+                    if at.saturating_sub(a["started"].as_u64().unwrap_or(at)) < 8000 {
+                        continue;
+                    }
+                    let memory = if a["memoryVersion"] != digest(s(&p, "memory")) {
+                        "Changed since start. Review current notes."
+                    } else {
+                        s(&p, "memory")
+                    };
+                    let show = |s: &str| {
+                        if s.is_empty() {
+                            "No facts recorded".to_owned()
+                        } else {
+                            s.to_owned()
+                        }
+                    };
+                    let summary = format!(
+                        "{} · {}\nProject memory · {}\nPersonal memory · {}",
+                        s(a, "role"),
+                        s(a, "task"),
+                        show(memory),
+                        show(s(a, "memory"))
+                    );
+                    let next = if rows(a, "queue").is_empty() {
+                        "idle"
+                    } else {
+                        "queued"
+                    };
+                    report(&mut p, i, next, "Simulation complete · no files changed");
+                    p["agents"][i]["output"] =
+                        json!(format!("Simulation complete · no files changed\n{summary}"));
+                    changed = true;
+                } else if matches!(s(a, "phase"), "sent" | "stopping") {
+                    jobs.push(Job::new(&p, i, Effect::Poll));
+                }
+            }
+            if changed {
+                self.store.put(&p)?;
+            }
+            if !rows(&p, "agents").iter().any(active) {
+                self.ticking.remove(&id);
+            }
+        }
+        self.track(&jobs);
+        Ok(jobs)
+    }
+}
+
+fn stop(p: &mut Value, i: usize, id: &str, jobs: &mut Vec<Job>) {
+    let a = &mut p["agents"][i];
+    a["queue"] = json!([]);
+    if a["transport"] == "mcp" && active(a) && a["phase"] != "checking" {
+        if !s(a, "stopId").is_empty() {
+            return;
+        }
+        a["stopId"] = json!(id);
+        let interrupt = !s(a, "runId").is_empty();
+        if interrupt {
+            a["phase"] = json!("interrupting");
+        }
+        report(
+            p,
+            i,
+            "waiting",
+            "Stop requested · waiting for the exact T3 run to end",
+        );
+        if interrupt {
+            jobs.push(Job::new(p, i, Effect::Interrupt));
+        }
+    } else if a["status"] == "unknown"
+        || (busy(a) && a["provider"] != "sim" && a["phase"] != "checking")
+    {
+        report(
+            p,
+            i,
+            "unknown",
+            "Queue cleared · stop in T3 and review effects before reconciliation",
+        );
+    } else {
+        report(p, i, "stopped", "Stopped locally · queue cleared");
+    }
+}
+
+fn enqueue(p: &mut Value, i: usize, c: &Value, jobs: &mut Vec<Job>) -> Result<()> {
+    let a = &mut p["agents"][i];
+    let steer = c["type"] == "steer";
+    let text = clean(s(c, "text"), 4000, false)?;
+    if steer && a["transport"] == "mcp" && busy(a) {
+        ensure!(
+            a["status"] == "running"
+                && a["phase"] == "sent"
+                && !s(a, "runId").is_empty()
+                && a["runId"] == c["runId"]
+                && c["confirmed"] == true
+                && s(a, "stopId").is_empty(),
+            "Review the active run or queue locally."
+        );
+        a["phase"] = json!("checkingSteer");
+        report(p, i, "running", "Checking current run before steering");
+        jobs.push(Job::new(
+            p,
+            i,
+            Effect::CheckSteer(text, s(c, "commandId").into()),
+        ));
+    } else if steer && a["provider"] == "sim" && a["status"] == "running" {
+        a["task"] = json!(text);
+        a["started"] = json!(now());
+        event(
+            p,
+            "Simulator redirected · previous objective superseded",
+            s(c, "agent"),
+        );
+    } else {
+        let q = a["queue"]
+            .as_array_mut()
+            .ok_or_else(|| anyhow!("Invalid queue."))?;
+        ensure!(q.len() < 100, "Queue full.");
+        q.insert(if steer { 0 } else { q.len() }, json!(text));
+        if !busy(a) {
+            a["status"] = json!("queued");
+        }
+        event(
+            p,
+            if steer {
+                "Priority item saved · start manually"
+            } else {
+                "Queued locally · start manually"
+            },
+            s(c, "agent"),
+        );
+    }
+    Ok(())
+}
+
+fn monitor(p: &mut Value, i: usize, r: &Value) {
+    let a = &p["agents"][i];
+    let status = s(r, "status");
+    let (next, message) = if s(a, "runId").is_empty()
+        || r["latestRunId"] != a["runId"]
+        || (!s(r, "activeRunId").is_empty() && r["activeRunId"] != a["runId"])
+    {
+        ("unknown", "Lost verified contact · inspect T3")
+    } else if a["phase"] == "stopping" {
+        if available(r) && matches!(status, "interrupted" | "cancelled") {
+            (
+                "stopped",
+                "T3 confirmed interruption · review any earlier effects",
+            )
+        } else if available(r)
+            || now().saturating_sub(a["stopAt"].as_u64().unwrap_or_default()) > 30000
+        {
+            (
+                "unknown",
+                "Stop could not be verified · review T3 and any completed work",
+            )
+        } else {
+            return;
+        }
+    } else if available(r) && status != "idle" {
+        let next = if status != "completed" {
+            "blocked"
+        } else if rows(a, "queue").is_empty() {
+            "idle"
+        } else {
+            "queued"
+        };
+        report(
+            p,
+            i,
+            next,
+            &format!("T3 reported {status} · review output and effects in T3"),
+        );
+        return;
+    } else if r["pendingRequestCount"].as_u64().unwrap_or_default() > 0 || status == "waiting" {
+        ("waiting", "Review questions or approvals in T3")
+    } else if matches!(status, "running" | "preparing" | "queued" | "starting") {
+        ("running", "Continuing in T3")
+    } else {
+        ("unknown", "Check native run and background work in T3")
+    };
+    if a["status"] != next {
+        report(p, i, next, message);
+    }
+}
