@@ -95,6 +95,7 @@ impl Store {
                 id TEXT PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE, data TEXT
             );
             CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, hash TEXT, project TEXT);
+            CREATE TABLE IF NOT EXISTS dependency_trust (project TEXT PRIMARY KEY, scope TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS owners (thread TEXT PRIMARY KEY, agent TEXT);
             COMMIT;",
         )?;
@@ -194,6 +195,31 @@ impl Store {
         }
         Ok(())
     }
+    pub fn dependency_trust(&self, project: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT scope FROM dependency_trust WHERE project=?",
+                [project],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn clear_dependency_trust(&self, project: &str) -> Result<()> {
+        self.db
+            .execute("DELETE FROM dependency_trust WHERE project=?", [project])?;
+        Ok(())
+    }
+
+    pub fn trust_dependencies(&self, project: &str, scope: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO dependency_trust VALUES(?,?)",
+            params![project, scope],
+        )?;
+        Ok(())
+    }
+
     pub fn receipt(&self, id: &str) -> Result<Option<Value>> {
         Ok(self
             .db

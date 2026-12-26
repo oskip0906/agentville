@@ -86,7 +86,13 @@ fn setup_repo(suite: &Suite, checks: &str, limit: u64) -> Result<(TempDir, Engin
     assert!(rows(spec, "locked").contains(&json!(suite.test)));
     assert!(rows(spec, "locked").contains(&json!("docs/private.md")));
     assert!(spec["original"].is_null());
-    let cmd = start_command(&e, MODEL, limit);
+    let mut cmd = start_command(&e, MODEL, limit);
+    if let Some(scope) = collaboration::coding::repository::scope(&project(&e)) {
+        cmd["confirmDependencies"] = json!(collaboration::coding::repository::confirmation(
+            &scope,
+            &cmd["reviewId"]
+        ));
+    }
     command(&mut e, cmd)?;
     Ok((dir, e))
 }
@@ -210,6 +216,15 @@ fn exercise(suite: &Suite, conflict: bool, fault: Option<(&str, &str)>) -> Resul
             }
             "check" => {
                 assert_eq!(input["actor"], input["reviewer"]);
+                for risk in [
+                    "false success",
+                    "early exits",
+                    "skipped tests",
+                    "weakened assertions",
+                    "hardcoded",
+                ] {
+                    assert!(packet.contains(risk), "{risk}");
+                }
                 if initial && conflict {
                     assert!(s(input, "message").contains(suite.source));
                     assert_eq!(input["results"], json!([]));
@@ -398,7 +413,12 @@ fn missing_executable_blocks_without_another_turn() -> Result<()> {
     e.reply(job, reply)?;
     let w = &project(&e)["workflow"];
     assert_eq!(w["status"], "blocked");
-    assert!(s(&w["coding"], "message").contains("executable"));
+    let reason = s(&w["coding"], "message");
+    assert!(
+        reason.contains("executable")
+            && reason.contains("agentville-no-such-program")
+            && reason.contains("@tools")
+    );
     assert_eq!(w["coding"]["canApply"], false);
     assert!(e.tick(now())?.is_empty());
     Ok(())
@@ -534,4 +554,183 @@ fn local_import_errors_reach_review_and_replan() -> Result<()> {
         false,
         Some(("require('./helpers').twice(x)", "Cannot find module")),
     )
+}
+
+#[test]
+#[ignore = "requires Linux repository sandbox"]
+fn dependency_trust_is_transactional_scoped_and_survives_restart() -> Result<()> {
+    use collaboration::coding::repository::{confirmation, scope};
+    let (data, mut e) = setup()?;
+    let root = tempfile::tempdir_in("/tmp")?;
+    git(&root, &["init", "-b", "fixture"]);
+    fs::write(root.path().join("package.json"), "{}")?;
+    git(&root, &["add", "package.json"]);
+    git(&root, &["commit", "-m", "synthetic project"]);
+    let modules = root.path().join("node_modules");
+    fs::create_dir(&modules)?;
+    let p = project(&e);
+    let ids = rows(&p, "agents")
+        .iter()
+        .map(|a| &a["id"])
+        .collect::<Vec<_>>();
+    let save = |e: &mut Engine, exclude: Value, deps: &str| {
+        let p = project(e);
+        command(
+            e,
+            json!({"type":"saveBrief","revision":p["brief"]["revision"],"mode":"chatgpt","members":ids,
+            "objective":"Check math","context":"Tests","criteria":"Tests pass",
+            "coding":{"kind":"repository","root":root.path(),"checks":"npm test","deps":deps,"exclude":exclude,
+            "detected":["/fake => @tools"],"dependenciesTrusted":true}}),
+        )
+    };
+    save(&mut e, json!([]), "")?;
+    let p = project(&e);
+    assert_eq!(
+        p["brief"]["coding"]["detected"],
+        json!([format!("{} => node_modules", modules.display())])
+    );
+    let old_scope = scope(&p).unwrap();
+    let mut legacy = p["brief"].clone();
+    legacy["coding"].as_object_mut().unwrap().remove("detected");
+    assert!(collaboration::coding::repository::pinned(&legacy).is_ok());
+    assert!(collaboration::coding::repository::dependencies(&legacy["coding"]).is_empty());
+    for pointer in ["/id", "/brief/coding/root", "/brief/coding/deps"] {
+        let mut changed = p.clone();
+        *changed.pointer_mut(pointer).unwrap() = json!("/other");
+        assert_ne!(scope(&changed), Some(old_scope.clone()));
+    }
+    let mut start = start_command(&e, MODEL, 19);
+    for forged in [
+        Value::Null,
+        json!(true),
+        json!("forged"),
+        json!(confirmation("other", &start["reviewId"])),
+    ] {
+        start["confirmDependencies"] = forged;
+        start["dependenciesTrusted"] = json!(true);
+        assert!(
+            command(&mut e, start.clone())
+                .unwrap_err()
+                .to_string()
+                .contains("trust")
+        );
+        assert_eq!(project(&e)["dependenciesTrusted"], false);
+        assert!(e.live.is_none());
+    }
+    start["confirmDependencies"] = json!(confirmation(&old_scope, &start["reviewId"]));
+    fs::remove_dir(&modules)?;
+    let reason = command(&mut e, start.clone()).unwrap_err().to_string();
+    assert!(reason.contains("node_modules") && !reason.contains(root.path().to_str().unwrap()));
+    fs::create_dir(&modules)?;
+    command(&mut e, start.clone())?;
+    assert_eq!(project(&e)["dependenciesTrusted"], true);
+    let stop = |e: &mut Engine| {
+        let run = project(e)["workflow"]["id"].take();
+        command(e, json!({"type":"stopWorkflow","run":run}))
+    };
+    stop(&mut e)?;
+    drop(e);
+    let mut e = Engine::open(
+        Store::open(&data.path().join("town"))?,
+        Companion::fixture("sim"),
+    )?;
+    assert_eq!(project(&e)["dependenciesTrusted"], true);
+    let mut copy = e.store.get(s(&p, "id"))?;
+    copy["id"] = json!(Uuid::new_v4().to_string());
+    copy["name"] = json!("ZZ other project");
+    copy["dependenciesTrusted"] = json!(true);
+    e.store.put(&copy)?;
+    let mut forged = start_command(&e, MODEL, 19);
+    forged["commandId"] = json!(Uuid::new_v4().to_string());
+    forged["project"] = copy["id"].clone();
+    forged["reviewId"] = json!(collaboration::review_id(
+        &copy,
+        &forged["previous"],
+        MODEL,
+        19
+    ));
+    forged["confirmDependencies"] = json!(confirmation(&old_scope, &forged["reviewId"]));
+    assert!(
+        e.action(&forged)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("trust")
+    );
+    save(&mut e, json!([]), "")?;
+    let fresh = start_command(&e, MODEL, 19);
+    let mut unauthorized = fresh.clone();
+    unauthorized["confirmed"] = json!(false);
+    assert!(command(&mut e, unauthorized).is_err());
+    assert!(command(&mut e, start.clone()).is_err());
+    command(&mut e, fresh)?;
+    stop(&mut e)?;
+    save(&mut e, json!(["node_modules"]), "")?;
+    assert!(scope(&project(&e)).is_none());
+    save(&mut e, json!([]), "")?;
+    assert_eq!(project(&e)["dependenciesTrusted"], false);
+    let mut stale = start_command(&e, MODEL, 19);
+    stale["confirmDependencies"] = start["confirmDependencies"].clone();
+    assert!(command(&mut e, stale).is_err());
+    save(
+        &mut e,
+        json!([]),
+        &format!("{}/absent => node_modules", root.path().display()),
+    )?;
+    assert!(rows(&project(&e)["brief"]["coding"], "detected").is_empty());
+    let manual = start_command(&e, MODEL, 19);
+    assert!(
+        command(&mut e, manual)
+            .unwrap_err()
+            .to_string()
+            .contains("node_modules")
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Linux repository sandbox and Python"]
+fn absent_package_blocks_the_integrated_check_with_a_remedy() -> Result<()> {
+    let (_dir, mut e) = setup_repo(&PYTHON, "python3 -c 'import missing_fixture_package'", 19)?;
+    let job = first_owner(&mut e)?;
+    e.reply(
+        job,
+        Ok(signed_in_reply(submit(
+            json!([edit(PYTHON.source, "x * 2")]),
+            true,
+        ))),
+    )?;
+    let check = turn(&mut e)?;
+    let result = check.execute(&e.client)?;
+    e.reply(check, Ok(result))?;
+    let other = turn(&mut e)?;
+    e.reply(
+        other,
+        Ok(signed_in_reply(submit(
+            json!([{"op":"delete","path":"docs/old.md","before":"","after":""}]),
+            true,
+        ))),
+    )?;
+    let check = turn(&mut e)?;
+    let result = check.execute(&e.client)?;
+    e.reply(check, Ok(result))?;
+    let integrate = turn(&mut e)?;
+    e.reply(
+        integrate,
+        Ok(signed_in_reply(
+            json!({"action":"integrate","result":"Combine the changes."}),
+        )),
+    )?;
+    let check = turn(&mut e)?;
+    let result = check.execute(&e.client)?;
+    e.reply(check, Ok(result))?;
+    let w = &project(&e)["workflow"];
+    assert_eq!(w["status"], "blocked");
+    let summary = s(w, "summary");
+    assert!(
+        summary.contains("missing_fixture_package") && summary.contains(".venv"),
+        "{summary}"
+    );
+    assert!(e.tick(now())?.is_empty());
+    Ok(())
 }

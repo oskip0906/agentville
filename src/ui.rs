@@ -181,6 +181,7 @@ pub struct App {
     filter: usize,
     drafts: Drafts,
     confirmation: Option<Confirmation>,
+    picker: Option<coding::FolderPicker>,
     discovering: bool,
     notice: Option<(String, Instant, bool)>,
 }
@@ -200,6 +201,7 @@ impl App {
             filter: 0,
             drafts: Drafts::default(),
             confirmation: None,
+            picker: None,
             discovering: false,
             notice: None,
         }
@@ -230,10 +232,9 @@ impl App {
         self.confirmation = Some(Confirmation {
             scroll_id: Uuid::new_v4(),
             dependency_trust: (c["type"] == "startWorkflow"
-                && coding::repository(&self.state["project"]["brief"])
-                && !s(&self.state["project"]["brief"]["coding"], "deps")
-                    .trim()
-                    .is_empty())
+                && self.state["project"]["dependenciesTrusted"] != true
+                && crate::collaboration::coding::repository::scope(&self.state["project"])
+                    .is_some())
             .then_some(false),
             command: c,
             key: key.into(),
@@ -253,6 +254,7 @@ impl App {
             if let Some(v) = update.state {
                 let p = &v["project"];
                 if p["id"] != self.state["project"]["id"] {
+                    self.picker = None;
                     self.search.clear();
                     self.filter = 0;
                     self.selected.clear();
@@ -513,6 +515,16 @@ impl App {
         });
         if ok {
             let mut d = self.confirmation.take().unwrap();
+            if d.dependency_trust == Some(true)
+                && let Some(scope) =
+                    crate::collaboration::coding::repository::scope(&self.state["project"])
+            {
+                d.command["confirmDependencies"] =
+                    json!(crate::collaboration::coding::repository::confirmation(
+                        &scope,
+                        &d.command["reviewId"]
+                    ));
+            }
             d.command["confirmed"] = json!(true);
             self.send(d.command, &d.key);
         } else if cancel || response.should_close() {

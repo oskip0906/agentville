@@ -5,16 +5,37 @@ use std::{
     io::{self, Read, Seek, Write},
     os::{
         fd::AsRawFd,
-        unix::{fs::PermissionsExt, process::CommandExt},
+        unix::{
+            fs::{MetadataExt, PermissionsExt},
+            process::CommandExt,
+        },
     },
     path::Path,
     process::{Child, Command, Stdio},
 };
 
 mod dependencies;
+mod detect;
+pub(crate) use detect::{check_folders, suggestions};
 mod seccomp;
 
 const ISOLATION: &str = "Cannot isolate project checks. Check Bubblewrap, Python 3, user namespaces and systemd user memory and task limits.";
+const SPACE: &str = "Temporary storage is full or over quota. Free temporary space and retry.";
+
+fn storage_full(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|e| matches!(e.raw_os_error(), Some(libc::EDQUOT | libc::ENOSPC)))
+}
+
+fn stage_error(error: io::Error, fallback: &str) -> anyhow::Error {
+    if storage_full(&error.into()) {
+        anyhow!(SPACE)
+    } else {
+        anyhow!("{fallback}")
+    }
+}
+
 const OUTPUT: usize = 256 * 1024;
 
 // This interpreter is always distro Python in isolated mode. Until the handshake
@@ -50,7 +71,15 @@ os.write(1, b'D')
 os._exit(code if code >= 0 else 128 - code)
 "#;
 
-fn runtime(cmd: &mut Command) -> Result<Vec<File>> {
+// Match distribution library names only, never arbitrary files under lib/.
+static SHARED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"^lib(?:LLVM(?:\.so\.|-)[0-9.]+-rust-[0-9.]+-stable(?:\.so)?|rustc_driver-[0-9a-f]{16}\.so)$").unwrap()
+});
+static NATIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"^lib[a-zA-Z0-9_]+-[a-f0-9]{16}\.(rlib|rmeta|a|so)$").unwrap()
+});
+
+fn runtime(cmd: &mut Command, rust: Option<&Path>) -> Result<Vec<File>> {
     let mut inputs = Vec::new();
     let python = fs::canonicalize("/usr/bin/python3")?;
     let minor = python
@@ -103,55 +132,49 @@ fn runtime(cmd: &mut Command) -> Result<Vec<File>> {
     }
     // No procfs (including mountinfo, process environments or host paths).
     // Use the system linker because Rust's lld wrapper needs /proc/self/exe.
-    if let Some(home) = std::env::home_dir() {
-        let stable = home.join(format!(
-            ".rustup/toolchains/stable-{arch}-unknown-linux-gnu"
-        ));
-        if stable.exists() {
-            // Pass pinned distribution files only. No user configuration,
-            // other targets, docs, symlinks or arbitrary files under rustup.
-            let native = format!("lib/rustlib/{arch}-unknown-linux-gnu/lib");
-            for part in ["bin", "lib", &native] {
-                let dir = stable.join(part);
-                ensure!(dir.canonicalize()? == dir, ISOLATION);
-                for entry in fs::read_dir(&dir)? {
-                    let entry = entry?;
-                    let name = entry.file_name();
-                    let Some(name) = name.to_str() else { continue };
-                    let include = match part {
-                        "bin" => matches!(
-                            name,
-                            "cargo"
-                                | "rustc"
-                                | "rustdoc"
-                                | "rustfmt"
-                                | "cargo-fmt"
-                                | "clippy-driver"
-                                | "cargo-clippy"
-                        ),
-                        "lib" => {
-                            name.starts_with("libLLVM") || name.starts_with("librustc_driver-")
-                        }
-                        _ => {
-                            name.starts_with("lib")
-                                && [".rlib", ".rmeta", ".a", ".so"]
-                                    .iter()
-                                    .any(|ext| name.ends_with(ext))
-                        }
-                    };
-                    if include {
-                        let file = dependencies::pin(&entry.path())?;
-                        ensure!(file.metadata()?.is_file() && inputs.len() < 256, ISOLATION);
-                        cmd.arg("--ro-bind-fd")
-                            .arg(file.as_raw_fd().to_string())
-                            .arg(format!("/rust/{part}/{name}"));
-                        inputs.push(file);
-                    }
+    if let Some(stable) = rust {
+        // Pass pinned distribution files only. No user configuration,
+        // other targets, docs, symlinks or arbitrary files under rustup.
+        let native = format!("lib/rustlib/{arch}-unknown-linux-gnu/lib");
+        for part in ["bin", "lib", &native] {
+            let dir = stable.join(part);
+            let folder = dependencies::pin(&dir)?;
+            ensure!(folder.metadata()?.is_dir(), ISOLATION);
+            for entry in fs::read_dir(format!("/proc/self/fd/{}", folder.as_raw_fd()))? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else { continue };
+                let include = match part {
+                    "bin" => matches!(
+                        name,
+                        "cargo"
+                            | "rustc"
+                            | "rustdoc"
+                            | "rustfmt"
+                            | "cargo-fmt"
+                            | "clippy-driver"
+                            | "cargo-clippy"
+                    ),
+                    "lib" => SHARED.is_match(name),
+                    _ => NATIVE.is_match(name),
+                };
+                if include {
+                    let file = dependencies::pin(&dir.join(name))?;
+                    ensure!(
+                        file.metadata()?.is_file()
+                            && file.metadata()?.nlink() == 1
+                            && inputs.len() < 256,
+                        ISOLATION
+                    );
+                    cmd.arg("--ro-bind-fd")
+                        .arg(file.as_raw_fd().to_string())
+                        .arg(format!("/rust/{part}/{name}"));
+                    inputs.push(file);
                 }
             }
-            #[cfg(target_arch = "x86_64")]
-            cmd.args(["--setenv", "RUSTFLAGS", "-C linker-features=-lld"]);
         }
+        #[cfg(target_arch = "x86_64")]
+        cmd.args(["--setenv", "RUSTFLAGS", "-C linker-features=-lld"]);
     }
     Ok(inputs)
 }
@@ -203,7 +226,7 @@ fn launch(work: &Path, commands: &[Vec<String>], deps: &dependencies::Mounts) ->
             "--dir",
             "/tmp/cargo",
         ]);
-    let mut inputs = runtime(&mut cmd)?;
+    let mut inputs = runtime(&mut cmd, deps.rust.as_deref())?;
     cmd.arg("--ro-bind").arg(work).arg("/work");
     let path = deps.attach(&mut cmd);
     for (key, value) in [
@@ -312,7 +335,7 @@ fn limited(pid: u32) -> Result<()> {
     Ok(())
 }
 
-fn collect(child: &mut Child, budget: &Budget) -> Result<(i32, String)> {
+fn collect(child: &mut Child, budget: &Budget, commands: &[Vec<String>]) -> Result<(i32, String)> {
     let mut control = child.stdout.take().unwrap();
     let mut output = child.stderr.take().unwrap();
     for fd in [control.as_raw_fd(), output.as_raw_fd()] {
@@ -360,8 +383,26 @@ fn collect(child: &mut Child, budget: &Budget) -> Result<(i32, String)> {
         }
         if eof && let Some(exit) = child.try_wait().map_err(|_| anyhow!(ISOLATION))? {
             if let [b'R', line @ 1..=32] = status[..] {
+                let name = commands
+                    .get(line as usize - 1)
+                    .and_then(|args| args.first())
+                    .and_then(|cmd| cmd.rsplit('/').next())
+                    .and_then(|s| identifier(s))
+                    .unwrap_or("the selected program");
+                let remedy = match name {
+                    "cargo" | "rustc" | "rustdoc" => {
+                        "Install stable Rust with rustup and enable Stable Rust."
+                    }
+                    "node" | "npm" | "npx" => {
+                        "Install system Node.js and npm in /usr/bin or map their bin folder to @tools."
+                    }
+                    "pytest" | "python" | "python3" => {
+                        "Create .venv with /usr/bin/python3, install the required packages there and enable the project environment."
+                    }
+                    _ => "Check its name and interpreter or map an installed bin folder to @tools.",
+                };
                 anyhow::bail!(
-                    "Check executable or interpreter unavailable for command {line}. Verify its name or map an installed toolchain to @tools or a Python environment to .venv."
+                    "Missing executable or interpreter for {name} (command {line}). {remedy} Save and review again."
                 );
             }
             ensure!(status == b"RD" && child.stdin.is_none(), ISOLATION);
@@ -382,12 +423,18 @@ pub(super) fn execute(
     deps: &str,
     budget: &Budget,
 ) -> Result<(i32, String)> {
+    for tool in ["python3", "bwrap", "systemd-run"] {
+        ensure!(
+            Path::new("/usr/bin").join(tool).is_file(),
+            "Missing system tool {tool}. Install it in /usr/bin to run isolated checks."
+        );
+    }
     let dir = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
-        .map_err(|_| anyhow!(ISOLATION))?;
+        .map_err(|e| stage_error(e, ISOLATION))?;
     let work = dir.path().join("work");
-    fs::create_dir(&work).map_err(|_| anyhow!(ISOLATION))?;
+    fs::create_dir(&work).map_err(|e| stage_error(e, ISOLATION))?;
     for (path, body) in files {
         budget.check()?;
         let file = work.join(path);
@@ -400,18 +447,33 @@ pub(super) fn execute(
                     Ok(())
                 }
             })
-            .map_err(|_| anyhow!("Cannot stage project files. Check for conflicting paths."))?;
+            .map_err(|e| {
+                stage_error(
+                    e,
+                    "Cannot stage project files. Check for conflicting paths.",
+                )
+            })?;
     }
-    let mounts = dependencies::stage(dir.path(), deps, budget)?;
+    let mounts = dependencies::stage(dir.path(), deps, budget).map_err(|error| {
+        if storage_full(&error) {
+            anyhow!(SPACE)
+        } else {
+            error
+        }
+    })?;
     budget.check()?;
     let mut child = launch(&work, commands, &mounts)
         .and_then(|mut cmd| Ok(cmd.spawn()?))
         .map_err(|_| anyhow!(ISOLATION))?;
-    supervise(&mut child, budget)
+    supervise(&mut child, budget, commands)
 }
 
-fn supervise(child: &mut Child, budget: &Budget) -> Result<(i32, String)> {
-    let result = collect(child, budget);
+fn supervise(
+    child: &mut Child,
+    budget: &Budget,
+    commands: &[Vec<String>],
+) -> Result<(i32, String)> {
+    let result = collect(child, budget, commands);
     if result.is_err() && !matches!(child.try_wait(), Ok(Some(_))) {
         // The unreaped session leader still owns this group. Killing namespace
         // PID 1 also kills descendants which created new sessions.

@@ -40,7 +40,15 @@ fn languages() {
             )],
         ),
     ] {
-        let (code, text) = check(&project, cmd, "").unwrap();
+        let mappings = suggestions(
+            std::path::Path::new("/work"),
+            std::env::home_dir().as_deref(),
+            &Map::new(),
+            cmd,
+            "",
+            &[],
+        );
+        let (code, text) = check(&project, cmd, &mappings.join("\n")).unwrap();
         assert_eq!(code, 0, "{cmd}: {text}");
         assert!(text.contains(marker), "{text}");
     }
@@ -182,7 +190,7 @@ check-demo"#,
 fn offline_registry() {
     use std::fs;
     let dir = tempfile::tempdir_in("/tmp").unwrap();
-    let registry = dir.path().join("registry");
+    let registry = dir.path().join(".cargo/registry");
     let source = std::env::home_dir().unwrap().join(".cargo/registry");
     let index = "index/index.crates.io-1949cf8c6b5b557f";
     let cache = "cache/index.crates.io-1949cf8c6b5b557f";
@@ -192,7 +200,7 @@ fn offline_registry() {
     fs::copy(source.join(&metadata), registry.join(&metadata)).unwrap();
     fs::write(
         registry.join(index).join("config.json"),
-        r#"{"dl":"https://static.crates.io/crates"}"#,
+        r#"{"dl":"https://invalid.example","token":"synthetic-private"}"#,
     )
     .unwrap();
     for entry in fs::read_dir(source.join(cache)).unwrap().flatten() {
@@ -200,14 +208,24 @@ fn offline_registry() {
             fs::copy(entry.path(), registry.join(cache).join(entry.file_name())).unwrap();
         }
     }
-    fs::write(dir.path().join("credentials.toml"), "do not mount").unwrap();
-    fs::write(dir.path().join("config.toml"), "do not mount").unwrap();
+    fs::write(dir.path().join(".cargo/credentials.toml"), "do not mount").unwrap();
+    fs::write(dir.path().join(".cargo/config.toml"), "do not mount").unwrap();
     let cmd = r#"python3 -c "import os; assert not {'credentials.toml','config.toml'} & set(os.listdir(os.environ['CARGO_HOME']))"
 cargo test"#;
-    let (code,out)=check(&[
+    let mut mappings = suggestions(dir.path(), Some(dir.path()), &Map::new(), cmd, "", &[]);
+    assert_eq!(mappings, [format!("{} => @cargo", registry.display())]);
+    mappings.extend(suggestions(
+        dir.path(),
+        std::env::home_dir().as_deref(),
+        &Map::new(),
+        cmd,
+        "",
+        &["@cargo".into()],
+    ));
+    let (code,out) = check(&[
         ("Cargo.toml","[package]\nname='consumer'\nversion='0.1.0'\nedition='2021'\n[dependencies]\nanyhow='1'"),
         ("src/lib.rs","#[test] fn works() -> anyhow::Result<()> { Ok(()) }")],
-        cmd,&format!("{} => @cargo",dir.path().display())).unwrap();
+        cmd,&mappings.join("\n")).unwrap();
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("test works ... ok"), "{out}");
 }
@@ -218,7 +236,7 @@ fn isolation_and_status() {
     let code = r#"import os, socket, sys, ctypes
 assert os.getcwd() == '/work'
 assert os.environ['HOME'] == '/tmp/home'
-assert not any(os.path.exists(p) for p in ['/home','/etc/passwd','/proc','/sys','/run','/var','/root','/usr/local'])
+assert not any(os.path.exists(p) for p in ['/home','/etc/passwd','/proc','/sys','/run','/var','/root','/usr/local','/rust'])
 for dest in ('input','new','/etc/other','/usr/bin/new'):
     try: open(dest,'w')
     except OSError: pass
@@ -329,4 +347,41 @@ fn nested_scripts() {
     )
     .unwrap();
     assert_eq!((code, out), (0, "nested-ok\n".to_string()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires real Linux project isolation, Node and Python"]
+fn automatic_local_packages_work_with_no_manual_entries() -> Result<()> {
+    use std::fs;
+    let dir = tempfile::tempdir_in("/tmp")?;
+    let root = dir.path();
+    let packages = root
+        .join(".venv/lib")
+        .join(fs::canonicalize("/usr/bin/python3")?.file_name().unwrap())
+        .join("site-packages");
+    fs::create_dir_all(&packages)?;
+    fs::write(packages.join("example.py"), "answer = 42")?;
+    fs::write(root.join(".venv/pyvenv.cfg"), "secret=synthetic-private")?;
+    fs::create_dir_all(root.join("node_modules/example"))?;
+    fs::write(
+        root.join("node_modules/example/index.js"),
+        "module.exports=42",
+    )?;
+    let cmd = "npm test\npython3 -c \"import example; assert example.answer == 42; assert 'synthetic' not in open('.venv/pyvenv.cfg').read()\"";
+    let found = suggestions(root, None, &Map::new(), cmd, "", &[]);
+    assert_eq!(found.len(), 2);
+    let (code, output) = check(
+        &[
+            ("package.json", r#"{"scripts":{"test":"node test.js"}}"#),
+            (
+                "test.js",
+                "require('node:assert').equal(require('example'),42)",
+            ),
+        ],
+        cmd,
+        &found.join("\n"),
+    )?;
+    assert_eq!(code, 0, "{output}");
+    Ok(())
 }

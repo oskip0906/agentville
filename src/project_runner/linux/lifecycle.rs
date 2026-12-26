@@ -44,7 +44,7 @@ fn app(mode: &str) {
             cancel: &cancel,
             deadline: Instant::now() + Duration::from_secs(if mode == "timeout" { 2 } else { 8 }),
         };
-        let err = supervise(&mut child, &budget).unwrap_err();
+        let err = supervise(&mut child, &budget, &parse(COMMAND).unwrap()).unwrap_err();
         assert!(
             err.to_string().contains(if mode == "cancel" {
                 "cancelled"

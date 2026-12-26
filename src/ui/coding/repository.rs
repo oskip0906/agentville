@@ -2,12 +2,69 @@
 use super::*;
 use std::collections::BTreeSet;
 
-pub(super) fn editor(ui: &mut Ui, c: &mut Value) {
+// Keep the desktop responsive (including Stop) while the system picker is open.
+pub(in crate::ui) type FolderPicker = std::sync::mpsc::Receiver<Result<Option<String>, ()>>;
+
+fn choose(ui: &mut Ui, c: &mut Value, picker: &mut Option<FolderPicker>) {
+    if picker.is_none() && ui.button("Choose folder").clicked() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        *picker = Some(rx);
+        let ctx = ui.ctx().clone();
+        std::thread::spawn(move || {
+            let choice = std::process::Command::new("/usr/bin/zenity")
+                .args([
+                    "--file-selection",
+                    "--directory",
+                    "--title=Choose a local Git repository",
+                ])
+                .current_dir("/")
+                .output()
+                .map_err(|_| ())
+                .and_then(|o| match o.status.code() {
+                    Some(0) => {
+                        let path = String::from_utf8(o.stdout).map_err(|_| ())?;
+                        let path = path.strip_suffix('\n').ok_or(())?;
+                        if !path.starts_with('/') || path.chars().any(char::is_control) {
+                            return Err(());
+                        }
+                        Ok(Some(path.to_owned()))
+                    }
+                    Some(1) => Ok(None),
+                    _ => Err(()),
+                });
+            let _ = tx.send(choice);
+            ctx.request_repaint();
+        });
+    }
+    if let Some(rx) = picker {
+        match rx.try_recv() {
+            Ok(Ok(path)) => {
+                if let Some(path) = path {
+                    c["root"] = json!(path);
+                }
+                *picker = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => small(ui, "Choosing a folder…"),
+            _ => {
+                small(
+                    ui,
+                    "Folder picker unavailable. Install Zenity or paste the absolute path.",
+                );
+                if ui.button("Dismiss").clicked() {
+                    *picker = None;
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn editor(ui: &mut Ui, c: &mut Value, picker: &mut Option<FolderPicker>) {
     title(ui, "Repository & checks");
     small(
         ui,
         "All tracked files at HEAD, including subfolders. Up to 2,000 UTF-8 files, 256 KiB each and 8 MiB total.",
     );
+    choose(ui, c, picker);
     field(ui, c, "root", "Local Git repository · absolute path", 1);
     field(ui, c, "checks", "Checks · 1–8 commands, one per line", 3);
     small(
@@ -19,7 +76,25 @@ pub(super) fn editor(ui: &mut Ui, c: &mut Value) {
         ui,
         "Check scripts and common tests are protected. Lock custom runners and fixtures yourself. Use one path per line, such as src/main.rs or docs/. Use !tests/math.rs to unlock one file. Your locks take priority.",
     );
-    field(ui, c, "deps", "Dependency mounts · optional", 2);
+    title(ui, "Offline dependencies");
+    small(
+        ui,
+        "Save to detect these for matching projects. Clear an option to leave it out. Custom mappings take priority.",
+    );
+    let mut excluded = Vec::new();
+    for (key, label) in crate::collaboration::coding::repository::OPTIONS {
+        let mut include = !rows(c, "exclude").iter().any(|v| v == key);
+        ui.checkbox(&mut include, label);
+        if !include {
+            excluded.push(key);
+        }
+    }
+    if excluded.is_empty() {
+        c.as_object_mut().unwrap().remove("exclude");
+    } else {
+        c["exclude"] = json!(excluded);
+    }
+    field(ui, c, "deps", "Advanced · custom dependency mounts", 2);
     small(
         ui,
         "One ABSOLUTE_SOURCE => DEST per line. Use a relative destination, @tools for a toolchain or @cargo for the Cargo cache.",
@@ -81,8 +156,21 @@ pub(super) fn scope(c: &Value) -> String {
         c["fileCount"],
         s(c, "checks")
     );
+    text.push_str("\n\nSystem tools · /usr/bin and /bin, including Python 3 and system Node.js and npm when installed. No network, personal home or account settings.\nRead-only dependency mounts");
+    if crate::collaboration::coding::repository::dependencies(c).is_empty() {
+        text.push_str(" · none");
+    }
+    for detected in rows(c, "detected").iter().filter_map(Value::as_str) {
+        let label = match detected.rsplit_once(" => ").map(|(_, dest)| dest) {
+            Some("@rustup") => "Stable Rust · cargo, rustc and native libraries",
+            Some("@cargo") => "Public crates.io index and cached crates only",
+            Some("node_modules") => "Node packages",
+            _ => "Python packages and rebuilt launchers",
+        };
+        text.push_str(&format!("\nDetected · {label}\n{detected}"));
+    }
     for (label, key) in [
-        ("Dependency mounts", "deps"),
+        ("Custom mounts", "deps"),
         ("Lock rules · ! requests an unlock", "locks"),
     ] {
         let value = s(c, key);
@@ -90,7 +178,10 @@ pub(super) fn scope(c: &Value) -> String {
             text.push_str(&format!("\n\n{label}\n{value}"));
         }
     }
-    text.push_str(&format!("\n\nLocked files · {}", locked.len()));
+    text.push_str(
+        "\n\nProtected inputs · locked files cannot be edited. Review any requested unlocks.",
+    );
+    text.push_str(&format!("\nLocked files · {}", locked.len()));
     for file in locked.iter().filter_map(Value::as_str) {
         text.push('\n');
         text.push_str(file);

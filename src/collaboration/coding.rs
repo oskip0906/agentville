@@ -266,7 +266,7 @@ impl Verification {
                 original: Files::new(),
                 files,
                 checks,
-                deps: Some(s(spec, "deps").into()),
+                deps: Some(repository::dependencies(spec)),
             }));
         }
         let mut checks = checks(spec)?;
@@ -298,8 +298,7 @@ impl Verification {
             ensure!(!cancel.load(Ordering::Acquire), "Stopped.");
             if let Some(deps) = &self.deps {
                 let (exit, actual) =
-                    crate::project_runner::run(&self.files, &check.command, deps, cancel)
-                        .map_err(|e| anyhow::anyhow!("{} · {e}", check.command))?;
+                    crate::project_runner::run(&self.files, &check.command, deps, cancel)?;
                 let actual = repository::diagnostic(&actual)?;
                 results.push(
                     json!({"command":check.command,"actual":actual,"exit":exit,"passed":exit==0}),
