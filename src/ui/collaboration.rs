@@ -88,7 +88,7 @@ fn mail(ui: &mut Ui, run: &Value) {
     for (i, m) in letters.iter().enumerate() {
         ui.separator();
         ui.strong(format!(
-            "#{}   {} → {}",
+            "#{}   {} to {}",
             i + 1,
             who(run, s(m, "from")),
             who(run, s(m, "to"))
@@ -292,7 +292,7 @@ pub(crate) fn operations(ui: &mut Ui, run: &Value, selected: &mut String) {
         link(
             "mail",
             format!(
-                "{} · {} → {}",
+                "{} · {} to {}",
                 receipt(m, run["brief"]["mode"] == "codex"),
                 who(run, s(m, "from")),
                 who(run, s(m, "to"))

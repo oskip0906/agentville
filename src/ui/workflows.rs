@@ -138,11 +138,13 @@ impl App {
                 "Authorize Codex run",
                 format!(
                     "Model · {}\nProject · {} · revision {}\n\n\
-                    Multiple automatic turns can incur charges or use your account quota. The total cost is unknown.\n\n\
+                    Up to 48 requests over 30 minutes, with at most 4096 output tokens per turn. \
+                    Requests may incur charges or use account quota. There is no dollar cap.\n\n\
+                    The Chief runs through review without asking for input. \
+                    Stopping prevents further turns but cannot undo requests already sent.\n\n\
                     Codex receives the saved brief, roles, relevant memory and team outputs, including mail and artifacts. \
                     All selected identities use this model for this run. Their direct providers stay unchanged.\n\n\
-                    {}\n\n{}\n\n\
-                    The Chief runs through review without asking for input. Stop workflow prevents further turns.",
+                    {}\n\n{}",
                     s(&p["collaboration"], "model"),
                     s(p,"name"),
                     b["revision"],
@@ -547,6 +549,11 @@ mod tests {
         for label in [
             "mock-123",
             "charges",
+            "Up to 48 requests",
+            "30 minutes",
+            "4096 output tokens per turn",
+            "no dollar cap",
+            "cannot undo requests already sent",
             "saved brief",
             "roles",
             "relevant memory",
@@ -574,7 +581,7 @@ mod tests {
     }
 
     #[test]
-    fn only_explicit_authorization_dispatches_the_saved_run() {
+    fn only_explicit_authorization_dispatches_the_saved_run_at_minimum_window_size() {
         let p = project("codex");
         let (mut app, commands) = app_for_render(&p);
         app.selected = "workflow".into();
@@ -586,7 +593,7 @@ mod tests {
                     events,
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(1260., 830.),
+                        egui::vec2(900., 590.),
                     )),
                     ..Default::default()
                 },
@@ -604,6 +611,8 @@ mod tests {
                     if let egui::Shape::Text(t) = &shape.shape
                         && t.galley.text() == caption
                     {
+                        assert!(shape.clip_rect.contains(t.pos));
+                        assert!(shape.clip_rect.contains(t.pos + t.galley.size()));
                         Some(t.pos + t.galley.size() * 0.5)
                     } else {
                         None
@@ -691,6 +700,8 @@ mod tests {
                 (
                     "mail",
                     &[
+                        "Bee to Cal",
+                        "Cal to Bee",
                         "Answered",
                         "Reply to #1",
                         "Delivered to model",
@@ -706,6 +717,9 @@ mod tests {
                 ),
             ] {
                 let text = render(&mut app, panel, operations);
+                if operations {
+                    assert!(text.contains("Saved · Ari to Cal"));
+                }
                 for word in expected {
                     assert!(text.contains(word), "{panel} missing {word} in {text}");
                 }
