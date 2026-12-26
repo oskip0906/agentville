@@ -2,6 +2,8 @@
 //! edits the request and displays evidence. Git and check execution stay in the engine.
 use super::{inspector::field, *};
 
+mod repository;
+
 pub(super) const SUPPORTED: bool = cfg!(all(
     target_os = "linux",
     target_env = "gnu",
@@ -15,8 +17,14 @@ pub(super) fn selected(b: &Value) -> bool {
     b["coding"].is_object()
 }
 
+pub(super) fn repository(b: &Value) -> bool {
+    b["coding"]["kind"] == "repository"
+}
+
 pub(super) fn request(c: &Value) -> Value {
-    if c.is_object() {
+    if c["kind"] == "repository" {
+        json!({"kind":"repository", "root":c["root"], "checks":c["checks"], "locks":c["locks"], "deps":c["deps"]})
+    } else if c.is_object() {
         // Saving a revision always asks the engine to resolve HEAD again.
         json!({"root":c["root"], "files":c["files"], "checks":c["checks"]})
     } else {
@@ -24,7 +32,7 @@ pub(super) fn request(c: &Value) -> Value {
     }
 }
 
-pub(super) fn requirements(ui: &mut Ui) {
+pub(super) fn requirements(ui: &mut Ui, repository: bool) {
     if !SUPPORTED {
         ui.colored_label(RUST, LINUX_ONLY);
         return;
@@ -34,12 +42,19 @@ pub(super) fn requirements(ui: &mut Ui) {
         "Uses Codex with ChatGPT sign-in. Allow 30 turns for one replan.",
     );
     ui.collapsing("Linux & Git requirements", |ui| {
+        if repository {
+            small(ui, "Use 64-bit GNU/Linux (x86_64 or aarch64), Git, system Python 3, bubblewrap and a systemd user session with memory, swap and task controls. Save to verify the commit and review effective file locks. Checks run offline against read-only files with separate scratch space.");
+            return;
+        }
         small(ui, "64-bit GNU/Linux (x86_64 or aarch64), Debian layout, Git on PATH, /usr/bin/python3 and /usr/bin/bwrap. Requires user and cgroup namespaces, seccomp, close_range with CLOEXEC, and bubblewrap with --disable-userns and --assert-userns-disabled.");
         small(ui, "Use a plain local repository without linked worktrees, config includes, filters or alternate object stores. Avoid secret or test filenames. Only standard CPython is available, with some extensions omitted.");
     });
 }
 
 pub(super) fn editor(ui: &mut Ui, c: &mut Value) {
+    if c["kind"] == "repository" {
+        return repository::editor(ui, c);
+    }
     title(ui, "Python coding team");
     small(
         ui,
@@ -66,12 +81,22 @@ pub(super) fn validate(f: &Value, teammates: usize) -> Result<(), String> {
     if f["mode"] != "chatgpt" {
         return Err("Choose Coding team with ChatGPT sign-in.".into());
     }
-    if teammates != 3 {
+    if repository(f) {
+        if !(3..=4).contains(&teammates) {
+            return Err(
+                "Choose one independent reviewer and two or three owners alongside the Chief."
+                    .into(),
+            );
+        }
+    } else if teammates != 3 {
         return Err("Choose exactly three local teammates alongside the Chief.".into());
     }
     let c = &f["coding"];
     if !std::path::Path::new(s(c, "root")).is_absolute() {
         return Err("Enter the absolute path to your local Git repository.".into());
+    }
+    if repository(f) {
+        return repository::validate(c);
     }
     let files = rows(c, "files");
     if files.len() != 2
@@ -115,6 +140,9 @@ pub(super) fn validate(f: &Value, teammates: usize) -> Result<(), String> {
 }
 
 fn scope(c: &Value) -> String {
+    if c["kind"] == "repository" {
+        return repository::scope(c);
+    }
     format!(
         "{}\nBase · {}\n{} and {}\n\n{}",
         s(c, "root"),
@@ -128,6 +156,13 @@ fn scope(c: &Value) -> String {
 pub(super) fn consent(b: &Value) -> String {
     if !selected(b) {
         return String::new();
+    }
+    if repository(b) {
+        return format!(
+            "\n\n{} Checks run proposed code locally in an offline bubblewrap sandbox. Mounted dependencies can be read and executed. Their contents could appear in output. Keep secrets out. Review the diff separately before creating a local branch. Your checkout stays unchanged. Nothing is pushed or merged.\n\n{}",
+            repository::PRIVACY,
+            scope(&b["coding"])
+        );
     }
     format!(
         "\n\n{PRIVACY} Proposed Python code runs locally in bubblewrap. Review the diff before creating a local branch. Your checkout stays unchanged. Nothing is pushed or merged.\n\n{}",
@@ -143,34 +178,76 @@ pub(super) fn saved(ui: &mut Ui, b: &Value) {
     }
 }
 
+fn check_results(ui: &mut Ui, results: &[Value]) {
+    for (index, r) in results.iter().enumerate() {
+        let (label, color) = if r["passed"] == true {
+            ("Pass", TEAL)
+        } else {
+            ("Fail", RUST)
+        };
+        if r["exit"].is_number() {
+            ui.colored_label(
+                color,
+                format!("{label} · exit {} · {}", r["exit"], s(r, "command")),
+            );
+            let output = s(r, "actual");
+            if output.len() > 512 || output.lines().count() > 8 {
+                ui.push_id(index, |ui| {
+                    ui.collapsing("Check output", |ui| ui.monospace(output));
+                });
+            } else if !output.is_empty() {
+                ui.monospace(output);
+            }
+            continue;
+        }
+        ui.colored_label(color, format!("{label} · {}", s(r, "command")));
+        ui.monospace(format!(
+            "Expected · {}  Actual · {}",
+            r["expected"], r["actual"]
+        ));
+    }
+}
+
 pub(super) fn evidence(ui: &mut Ui, run: &Value) {
     let c = &run["coding"];
     if !c.is_object() {
         return;
+    }
+    if !s(c, "message").is_empty() {
+        ui.strong(s(c, "message"));
     }
     let results = rows(c, "results");
     if !results.is_empty() {
         let passed = results.iter().filter(|r| r["passed"] == true).count();
         title(
             ui,
-            &format!("Local checks · {passed}/{} passed", results.len()),
+            &format!(
+                "Local checks · {passed}/{} passed · integrated",
+                results.len()
+            ),
         );
-        for r in results {
-            let (label, color) = if r["passed"] == true {
-                ("Pass", TEAL)
-            } else {
-                ("Fail", RUST)
-            };
-            ui.colored_label(color, format!("{label} · {}", s(r, "command")));
-            ui.monospace(format!(
-                "Expected · {}  Actual · {}",
-                r["expected"], r["actual"]
-            ));
-        }
+        check_results(ui, results);
     } else {
-        small(ui, "No local check results yet.");
+        small(
+            ui,
+            "No integrated check results yet. Candidate checks apply to individual proposals.",
+        );
+    }
+    for task in rows(&run["pod"], "tasks") {
+        let candidate = rows(task, "results");
+        if !candidate.is_empty() {
+            let owner = super::collaboration::who(run, s(task, "agent"));
+            ui.push_id(s(task, "agent"), |ui| {
+                ui.collapsing(format!("Candidate checks · {owner}"), |ui| {
+                    check_results(ui, candidate)
+                });
+            });
+        }
     }
     if !s(c, "diff").is_empty() {
+        if let Some(warning) = repository::review_warning(run) {
+            ui.label(RichText::new(warning).strong().color(RUST));
+        }
         ui.collapsing("Review diff", |ui| {
             ui.monospace(s(c, "diff"));
         });
@@ -215,9 +292,18 @@ impl App {
         if let Some(command) = action(run, "applyCoding")
             && primary(ui, "Apply to new branch")
         {
+            let spec = &run["brief"]["coding"];
+            let target = if repository(&run["brief"]) {
+                format!("{}\nBase · {}", s(spec, "root"), s(spec, "base"))
+            } else {
+                scope(spec)
+            };
+            let warning = repository::review_warning(run)
+                .map(|message| format!("{message}\n\n"))
+                .unwrap_or_default();
             self.confirm(command, "", "Create local branch", format!(
-                "Create a local branch with this diff? Your checkout stays unchanged. Nothing will be pushed or merged.\n\n{}\n\n{}",
-                scope(&run["brief"]["coding"]), s(c,"diff")));
+                "Create a local branch with this diff? Your checkout stays unchanged. Nothing will be pushed or merged.\n\n{target}\n\n{warning}{}",
+                s(c,"diff")));
         }
         if let Some(command) = action(run, "discardCoding")
             && danger(ui, "Discard proposal")

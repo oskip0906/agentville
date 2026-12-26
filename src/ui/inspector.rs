@@ -30,6 +30,7 @@ pub(super) fn choice(ui: &mut Ui, form: &mut Value, key: &str, options: &[(Strin
         .map(|(_, v)| v.as_str())
         .unwrap_or(selected);
     egui::ComboBox::from_id_salt(key)
+        .height(280.)
         .selected_text(text)
         .width(ui.available_width())
         .truncate()

@@ -167,6 +167,8 @@ struct Confirmation {
     key: String,
     caption: String,
     body: String,
+    scroll_id: Uuid,
+    dependency_trust: Option<bool>,
 }
 
 pub struct App {
@@ -226,6 +228,13 @@ impl App {
     }
     fn confirm(&mut self, c: Value, key: &str, caption: &str, body: String) {
         self.confirmation = Some(Confirmation {
+            scroll_id: Uuid::new_v4(),
+            dependency_trust: (c["type"] == "startWorkflow"
+                && coding::repository(&self.state["project"]["brief"])
+                && !s(&self.state["project"]["brief"]["coding"], "deps")
+                    .trim()
+                    .is_empty())
+            .then_some(false),
             command: c,
             key: key.into(),
             caption: caption.into(),
@@ -466,6 +475,7 @@ impl App {
             ));
             return;
         }
+        let dialog = self.confirmation.as_mut().unwrap();
         let mut ok = false;
         let mut cancel = false;
         let response = egui::Modal::new(egui::Id::new("confirm")).show(ctx, |ui| {
@@ -477,7 +487,7 @@ impl App {
             });
             heading(ui, &dialog.caption);
             egui::ScrollArea::vertical()
-                .id_salt((&dialog.caption, s(&dialog.command, "id")))
+                .id_salt(dialog.scroll_id)
                 .max_height(ctx.content_rect().height() * 0.6)
                 .show(ui, |ui| {
                     if diff {
@@ -486,9 +496,19 @@ impl App {
                         ui.label(&dialog.body);
                     }
                 });
+            if let Some(trusted) = &mut dialog.dependency_trust {
+                ui.checkbox(
+                    trusted,
+                    "I trust the listed dependencies and allow checks to use them.",
+                );
+            }
             ui.horizontal(|ui| {
                 cancel = ui.button("Cancel").clicked();
-                ok = primary(ui, &dialog.caption);
+                ok = ui
+                    .add_enabled_ui(dialog.dependency_trust.unwrap_or(true), |ui| {
+                        primary(ui, &dialog.caption)
+                    })
+                    .inner;
             });
         });
         if ok {
