@@ -1,0 +1,494 @@
+/* Postmark Square is self-contained so the host can place it in either view. */
+.town {
+  --town-ink: #263e3b;
+  --town-paper: #f8f1df;
+  --town-teal: #397a70;
+  --town-red: #bd6048;
+  color: var(--town-ink);
+  font-family: inherit;
+  min-width: 0;
+}
+.town *,
+.town *::before,
+.town *::after {
+  box-sizing: border-box;
+}
+.town-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 0 0 1.1rem;
+}
+.town-heading p,
+.town-heading h2 {
+  margin: 0;
+}
+.town-eyebrow,
+.town-section-label,
+.town-place-kicker {
+  font-size: 0.69rem;
+  font-weight: 750;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+}
+.town-eyebrow {
+  color: #a0523e;
+  margin-bottom: 0.3rem !important;
+}
+.town-title {
+  font-family: Georgia, serif;
+  font-size: clamp(1.65rem, 3vw, 2.5rem);
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 1.05;
+}
+.town-heading-note {
+  color: #63746b;
+  font-size: 0.8rem;
+  text-align: right;
+}
+.town-map {
+  position: relative;
+  overflow: hidden;
+  padding: clamp(1rem, 3vw, 2rem);
+  border: 1px solid #cbbfa4;
+  border-radius: 15px;
+  background-color: #e9e3cc;
+  background-image:
+    radial-gradient(#d3cbb4 0.65px, transparent 0.8px), linear-gradient(145deg, #f1ead5, #e4e4cd);
+  background-size:
+    9px 9px,
+    100% 100%;
+  box-shadow:
+    inset 0 0 0 5px #f5eedc,
+    0 8px 24px #39443a12;
+}
+.town-map::before {
+  content: '';
+  position: absolute;
+  inset: 23% 16% 15%;
+  border: 22px solid #f7f0dc;
+  border-radius: 48% 43% 45% 51%;
+  opacity: 0.8;
+  pointer-events: none;
+}
+.town-houses,
+.town-places,
+.town-post {
+  position: relative;
+}
+.town-section-label {
+  margin: 0 0 0.3rem;
+  color: #6c7a69;
+  text-align: center;
+}
+.town-house-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 0.4rem;
+  align-items: start;
+}
+.town button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.town button:focus-visible {
+  outline: 3px solid #174f75;
+  outline-offset: 3px;
+  z-index: 2;
+}
+.town-house {
+  min-width: 0;
+  padding: 0.25rem 0.25rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  text-align: center;
+  transition:
+    background 0.18s,
+    border-color 0.18s,
+    transform 0.18s;
+}
+.town-house:hover,
+.town-house[aria-current] {
+  border-color: #9eae98;
+  background: #fffaf0c9;
+  transform: translateY(-2px);
+}
+.town-house-art {
+  display: block;
+  width: min(100%, 170px);
+  height: auto;
+  margin: auto;
+  overflow: visible;
+}
+.town-house-caption {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.4rem;
+}
+.town-house-name {
+  font-size: 0.9rem;
+  font-weight: 750;
+  overflow-wrap: anywhere;
+}
+.town-house-role {
+  display: block;
+  margin-top: 0.2rem;
+  color: #63746b;
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
+}
+.town-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.15rem 0.4rem;
+  border: 1px solid #b8c6ae;
+  border-radius: 99px;
+  background: #f4f5e9;
+  color: #375e50;
+  font-size: 0.61rem;
+  font-weight: 700;
+  text-transform: capitalize;
+}
+.town-status::before {
+  content: '';
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+.town-status-running {
+  color: #176a5c;
+  background: #e0f0e4;
+}
+.town-status-blocked,
+.town-status-stopped {
+  color: #9d422e;
+  border-color: #d8a99a;
+  background: #f8e9df;
+}
+.town-status-queued,
+.town-status-waiting {
+  color: #795920;
+  border-color: #d1bd8b;
+  background: #f8f0da;
+}
+.town-status-unknown {
+  color: #585e5a;
+  border-style: dashed;
+}
+.town-places {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: clamp(0.6rem, 3vw, 2rem);
+  margin: 1.2rem auto 0;
+  max-width: 650px;
+}
+.town-place {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  padding: 0.9rem 0.75rem 1rem;
+  border: 1px solid #c8c1a8;
+  border-radius: 50% 48% 12px 12px / 28% 28% 12px 12px;
+  background: #f8f2e2d9;
+  text-align: center;
+  transition:
+    transform 0.18s,
+    box-shadow 0.18s;
+}
+.town-place:hover,
+.town-place[aria-current] {
+  transform: translateY(-2px);
+  box-shadow: 0 5px 0 #b5c2ab;
+}
+.town-place-kicker {
+  color: #a0523e;
+}
+.town-place-art {
+  display: block;
+  width: min(100%, 215px);
+  height: auto;
+  margin: 0.2rem auto;
+}
+.town-place-title {
+  font-family: Georgia, serif;
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+.town-place-detail {
+  max-width: 100%;
+  margin-top: 0.25rem;
+  color: #596d61;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.town-post {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 56px;
+  margin: 1rem auto 0;
+  padding: 0.25rem 0.8rem 0.25rem 0.3rem;
+  border: 1px solid #c4b9a2;
+  border-radius: 10px;
+  background: #fffaf0;
+  text-align: left;
+  box-shadow: 0 3px 0 #d7ceb7;
+}
+.town-post:hover,
+.town-post[aria-current] {
+  border-color: var(--town-teal);
+  background: white;
+}
+.town-mail-art {
+  width: 56px;
+  height: 48px;
+  flex: none;
+}
+.town-post-copy {
+  display: grid;
+  gap: 0.15rem;
+}
+.town-post-title {
+  font-size: 0.82rem;
+  font-weight: 750;
+}
+.town-post-detail {
+  color: #65746a;
+  font-size: 0.7rem;
+}
+.town-post-arrow {
+  padding-left: 0.5rem;
+  color: var(--town-red);
+  font-size: 1.1rem;
+}
+.town-empty {
+  grid-column: 1 / -1;
+  text-align: center;
+  color: #63746b;
+}
+.town-shadow {
+  fill: #bdc5ad;
+  opacity: 0.6;
+}
+.town-house-wall,
+.town-paper {
+  fill: #fff8e7;
+  stroke: #304944;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.town-roof {
+  fill: #ca745b;
+  stroke: #304944;
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+}
+.town-pattern-1 .town-roof {
+  fill: #78a394;
+}
+.town-pattern-2 .town-roof {
+  fill: #d3a85d;
+}
+.town-pattern-3 .town-roof {
+  fill: #9aaea0;
+}
+.town-roof-marks {
+  fill: none;
+  stroke: #fff2d9;
+  stroke-width: 2;
+  stroke-linecap: round;
+  opacity: 0.8;
+}
+.town-chimney {
+  fill: #e6b797;
+  stroke: #304944;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.town-window {
+  fill: #cee3d4;
+  stroke: #304944;
+  stroke-width: 2;
+}
+.town-door {
+  fill: #76a396;
+  stroke: #304944;
+  stroke-width: 2;
+}
+.town-ink-line,
+.town-porch {
+  fill: none;
+  stroke: #304944;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.town-porch {
+  stroke-width: 2.3;
+}
+.town-ink-fill {
+  fill: #304944;
+}
+.town-stamp {
+  fill: #f8edce;
+  stroke: #304944;
+  stroke-width: 1.5;
+}
+.town-art-initial {
+  fill: #304944;
+  font:
+    bold 14px Georgia,
+    serif;
+}
+.town-postmark,
+.town-postmark-inner {
+  fill: none;
+  stroke: #b25a43;
+  stroke-width: 2;
+  stroke-dasharray: 3 3;
+}
+.town-postmark-inner {
+  stroke-width: 1;
+  stroke-dasharray: none;
+}
+.town-table {
+  fill: #b87a53;
+  stroke: #304944;
+  stroke-width: 2;
+}
+.town-table-top {
+  fill: #dfb080;
+  stroke: #304944;
+  stroke-width: 2;
+}
+.town-chair {
+  fill: #6d9b8b;
+  stroke: #304944;
+  stroke-width: 2;
+}
+.town-fine-line {
+  fill: none;
+  stroke: #47655c;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+.town-office-floor {
+  fill: #f5e4c8;
+  stroke: #304944;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.town-office-seam {
+  fill: none;
+  stroke: #c9bda5;
+  stroke-width: 2;
+  stroke-dasharray: 3 3;
+}
+.town-board {
+  fill: #c4dfcc;
+  stroke: #304944;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.town-desk {
+  fill: #dbad7f;
+  stroke: #304944;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.town-office-roof {
+  fill: none;
+  stroke: #bf684f;
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.town-envelope {
+  fill: #fff8e7;
+  stroke: #304944;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.town-seal {
+  fill: #bd6048;
+}
+@media (max-width: 600px) {
+  .town-heading {
+    align-items: start;
+  }
+  .town-heading-note {
+    display: none;
+  }
+  .town-map {
+    padding: 1rem 0.6rem;
+  }
+  .town-house-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .town-places {
+    gap: 0.5rem;
+  }
+  .town-place {
+    padding: 0.75rem 0.4rem;
+  }
+  .town-place-kicker {
+    font-size: 0.58rem;
+  }
+}
+@media (max-width: 320px) {
+  .town-places {
+    grid-template-columns: 1fr;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .town button {
+    transition: none;
+  }
+  .town-house:hover,
+  .town-place:hover,
+  .town-house[aria-current],
+  .town-place[aria-current] {
+    transform: none;
+  }
+}
+body.motion-off .town button {
+  transition: none;
+}
+body.motion-off .town-house:hover,
+body.motion-off .town-place:hover,
+body.motion-off .town-house[aria-current],
+body.motion-off .town-place[aria-current] {
+  transform: none;
+}
+.town-tree {
+  fill: #94b493;
+  stroke: #315548;
+  stroke-width: 1.6;
+}
+.town-post:has(.town-post-detail) .town-mail-art {
+  transform-origin: center;
+}
+.town-house .town-seal {
+  animation: post-arrival 0.4s ease-out;
+}
+@keyframes post-arrival {
+  from {
+    transform: translateY(-12px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
