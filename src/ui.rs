@@ -48,6 +48,9 @@ pub fn icon() -> egui::IconData {
 }
 
 fn theme(ctx: &egui::Context) {
+    // The OS theme can arrive after setup. Pin the palette before editing
+    // egui's active style so a late notification cannot swap in default widgets.
+    ctx.set_theme(egui::Theme::Light);
     let mut v = egui::Visuals::light();
     v.panel_fill = IVORY;
     v.hyperlink_color = TEAL;
@@ -498,6 +501,28 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn late_system_theme_changes_preserve_desktop_styles() {
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        for system_theme in [egui::Theme::Light, egui::Theme::Dark, egui::Theme::Light] {
+            let input = egui::RawInput {
+                system_theme: Some(system_theme),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                let style = ctx.style();
+                assert_eq!(style.spacing.interact_size.y, 30.);
+                assert_eq!(style.spacing.button_padding, egui::vec2(11., 7.));
+                assert_eq!(
+                    style.visuals.widgets.inactive.corner_radius,
+                    egui::CornerRadius::same(7)
+                );
+                assert_eq!(style.visuals.panel_fill, IVORY);
+                assert_eq!(ctx.theme(), egui::Theme::Light);
+            });
+        }
+    }
     #[test]
     fn drafts_follow_form_identity_and_preserve_newer_edits() {
         let mut d = Drafts::default();

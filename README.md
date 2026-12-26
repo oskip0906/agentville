@@ -6,7 +6,7 @@ AgentVille is a native Rust desktop workspace for coordinating a small coding te
 
 - **macOS** — Open the disk image, drag AgentVille into Applications and open the app.
 - **Windows** — Run `agentville.exe` from a directory you trust.
-- **Linux** — Make the downloaded binary executable with `chmod +x agentville` and run `./agentville` from an X11 or Wayland desktop with OpenGL support.
+- **Linux** — Make the downloaded binary executable with `chmod +x agentville` and run `./agentville` from an X11 or Wayland desktop with OpenGL support. X11 also needs `libxkbcommon-x11.so.0`. On Debian or Ubuntu, install it with `sudo apt install libxkbcommon-x11-0`.
 
 Choose a build for the correct CPU and OS. Local packaging produces an ad hoc signed macOS bundle and an unsigned Windows executable. Operating systems may restrict unverified downloads. Verify the source and follow your organization's software policy.
 
