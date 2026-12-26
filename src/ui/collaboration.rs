@@ -12,6 +12,7 @@ pub(crate) fn current(p: &Value) -> Option<&Value> {
 
 pub(crate) fn runtime(b: &Value) -> &'static str {
     match s(b, "mode") {
+        "chatgpt" if coding::selected(b) => "Python · Codex ChatGPT",
         "chatgpt" => "Codex · ChatGPT sign-in",
         "codex" => "Codex · OpenAI API key",
         _ => "Offline demo",
@@ -204,7 +205,7 @@ fn log(ui: &mut Ui, run: &Value) {
     }
 }
 
-pub(super) fn evidence(ui: &mut Ui, run: &Value) {
+pub(super) fn evidence(ui: &mut Ui, run: &Value, current: Option<&mut App>) {
     let b = &run["brief"];
     title(ui, &format!("{} · {}", runtime(b), s(run, "status")));
     if run["status"] == "running" {
@@ -223,6 +224,14 @@ pub(super) fn evidence(ui: &mut Ui, run: &Value) {
             "Project complete"
         } else {
             "Project open"
+        });
+    }
+    if coding::selected(b) {
+        ui.push_id(s(run, "id"), |ui| {
+            coding::evidence(ui, run);
+            if let Some(app) = current {
+                app.coding_actions(ui, run);
+            }
         });
     }
     if run["status"] != "running" && s(run, "check").is_empty() {
@@ -248,6 +257,7 @@ pub(super) fn evidence(ui: &mut Ui, run: &Value) {
         ui.collapsing("Pod board & artifacts", |ui| pod(ui, run));
         ui.collapsing("Run details", |ui| {
             ui.label(crate::workflow::describe(b));
+            coding::saved(ui, b);
             small(ui, super::workflows::team(b));
             small(ui, format!("Run {}", s(run, "id")));
             if live(b) {

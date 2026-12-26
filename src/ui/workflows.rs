@@ -21,10 +21,10 @@ pub(super) fn team(b: &Value) -> String {
         .join(" · ")
 }
 
-fn evidence(ui: &mut Ui, run: &Value) {
+fn evidence(ui: &mut Ui, run: &Value, current: Option<&mut App>) {
     let b = &run["brief"];
     if collaboration::collaborative(b) {
-        collaboration::evidence(ui, run);
+        collaboration::evidence(ui, run, current);
         return;
     }
     title(ui, &format!("Queue workflow · {}", s(run, "status")));
@@ -95,6 +95,9 @@ fn validate(p: &Value, f: &Value) -> Result<(), String> {
             residents += 1;
         }
     }
+    if coding::selected(f) {
+        coding::validate(f, residents)?;
+    }
     if chief != 1 || residents < 2 {
         return Err("Choose one local Chief and at least two other local residents.".into());
     }
@@ -122,9 +125,20 @@ fn limit_warning(b: &Value, limit: u64) -> String {
         format!(
             "This team cannot finish at this limit. A Chief verdict needs at least {minimum} turns. Only partial evidence can be saved."
         )
+    } else if coding::selected(b) && limit < MAX_MODEL_TURNS {
+        format!("Choose {MAX_MODEL_TURNS} turns to leave room for one replan.")
     } else {
         String::new()
     }
+}
+
+fn default_limit(b: &Value) -> Value {
+    let turns = if coding::selected(b) {
+        MAX_MODEL_TURNS
+    } else {
+        DEFAULT_TURNS
+    };
+    json!({"turnLimit":turns.to_string()})
 }
 
 fn live_model(p: &Value) -> &str {
@@ -142,6 +156,9 @@ fn start_command(p: &Value, dirty: bool, turns: &str) -> Result<Value, String> {
     }
     let mut command =
         json!({"type":"startWorkflow","revision":b["revision"],"previous":p["workflow"]["id"]});
+    if coding::selected(b) && b["mode"] != "chatgpt" {
+        return Err("Coding requires Codex with ChatGPT sign-in.".into());
+    }
     if collaboration::collaborative(b) {
         validate(p, b)?;
         if live(b) {
@@ -177,10 +194,8 @@ impl App {
     }
 
     fn limit_form(&self, p: &Value) -> Value {
-        self.drafts.get(
-            &self.limit_key(p),
-            json!({"turnLimit":DEFAULT_TURNS.to_string()}),
-        )
+        self.drafts
+            .get(&self.limit_key(p), default_limit(&p["brief"]))
     }
 
     fn start_saved(&mut self, p: &Value, command: Value) {
@@ -202,7 +217,7 @@ impl App {
                 format!(
                     "{} · {}\nProject · {} · revision {}\n\n\
                     Turn limit · {limit} · 30 minutes maximum · 90 seconds per turn. \
-                    {limits} Failed turns count. {warning}\n\n\
+                    {limits} Failed turns count. {warning}{}\n\n\
                     The team works without asking for input. Turns may incur charges or use account quota. There is no dollar cap. \
                     Stop prevents further turns but cannot undo requests already sent or their charges.\n\n\
                     Codex receives the saved brief, roles, relevant memory and team outputs, including mail and artifacts. \
@@ -210,7 +225,7 @@ impl App {
                     {}\n\n{}",
                     collaboration::runtime(b), live_model(p),
                     s(p,"name"),
-                    b["revision"],
+                    b["revision"], coding::consent(b),
                     s(b,"objective"),
                     team(b)
                 ),
@@ -221,7 +236,14 @@ impl App {
     }
 
     pub(super) fn review_current(&self, command: &Value) -> bool {
-        command["type"] != "startWorkflow"
+        let kind = s(command, "type");
+        if matches!(kind, "applyCoding" | "discardCoding") {
+            return collaboration::current(&self.state["project"])
+                .and_then(|run| coding::action(run, kind))
+                .as_ref()
+                == Some(command);
+        }
+        kind != "startWorkflow"
             || start_command(
                 &self.state["project"],
                 self.drafts.edits.contains_key(&self.key("brief")),
@@ -327,7 +349,7 @@ impl App {
                     self.send(json!({"type":"takeOver","run":run["id"]}), "");
                 }
             });
-            evidence(ui, run);
+            evidence(ui, run, Some(self));
             ui.separator();
         }
         if !active(p) {
@@ -341,6 +363,7 @@ impl App {
                     });
                 }
                 ui.label(describe(b));
+                coding::saved(ui, b);
                 small(ui, team(b));
                 if b["mode"] == "supervised" {
                     small(
@@ -354,11 +377,8 @@ impl App {
                             ui.label(format!("Turn limit (1–{MAX_MODEL_TURNS})"));
                             field(ui, &mut form, "turnLimit", "", 1);
                         });
-                        self.drafts.edit(
-                            &self.limit_key(p),
-                            &json!({"turnLimit":DEFAULT_TURNS.to_string()}),
-                            &form,
-                        );
+                        self.drafts
+                            .edit(&self.limit_key(p), &default_limit(&p["brief"]), &form);
                         if let Ok(limit) = parse_limit(s(&form, "turnLimit")) {
                             let warning = limit_warning(b, limit);
                             if !warning.is_empty() {
@@ -404,7 +424,7 @@ impl App {
                         prior["brief"]["revision"],
                         s(prior, "status")
                     ),
-                    |ui| evidence(ui, prior),
+                    |ui| evidence(ui, prior, None),
                 );
             });
         }
@@ -428,6 +448,7 @@ impl App {
         ] {
             base[k] = json!(s(b, k));
         }
+        base["coding"] = coding::request(&b["coding"]);
         let mut f = self.drafts.get(&key, base.clone());
         let before = f["mode"].clone();
         title(ui, "Workflow runtime");
@@ -439,14 +460,30 @@ impl App {
             options.extend([
                 ("scripted".into(), "Team demo · scripted offline".into()),
                 ("chatgpt".into(), "Codex · ChatGPT sign-in".into()),
+                ("coding".into(), "Coding team · Python (Linux)".into()),
                 ("codex".into(), "Codex · OpenAI API key".into()),
             ]);
         }
+        // The picker has a separate entry for discoverability. The saved
+        // runtime and consent route are always the existing ChatGPT mode.
+        if coding::selected(&f) {
+            f["mode"] = json!("coding");
+        }
         choice(ui, &mut f, "mode", &options);
+        if f["mode"] == "coding" {
+            f["mode"] = json!("chatgpt");
+            if !coding::selected(&f) {
+                f["coding"] = json!({"root":"", "files":["",""], "checks":""});
+            }
+        } else {
+            f["coding"] = Value::Null;
+        }
         if (f["mode"] == "queue") != (before == "queue") {
             f["criteria"] = json!("");
         }
-        if ui.button("Load queue example").clicked() {
+        if coding::selected(&f) {
+            coding::requirements(ui);
+        } else if ui.button("Load queue example").clicked() {
             f["mode"] = json!("queue");
             f["objective"] = json!("Check lunch-hour service capacity");
             f["context"] = json!("Six ten-minute periods at a café, starting with an empty line.");
@@ -513,9 +550,17 @@ impl App {
                 ),
             }
         }
+        if coding::SUPPORTED && coding::selected(&f) {
+            coding::editor(ui, &mut f["coding"]);
+        }
         title(ui, "Team");
         let shared = collaboration::collaborative(&f);
-        if shared {
+        if coding::selected(&f) {
+            small(
+                ui,
+                "Select the Chief and exactly three local teammates for two file owners and an independent reviewer.",
+            );
+        } else if shared {
             small(
                 ui,
                 format!(
@@ -774,26 +819,20 @@ mod tests {
         }
     }
 
-    fn authorize_at_minimum_size(mode: &str) {
-        let p = project(mode);
-        let (mut app, commands) = app_for_render(&p);
-        app.selected = "workflow".into();
+    fn controls(app: &mut App, size: egui::Vec2) -> impl FnMut(&str, Option<&str>) + '_ {
         let ctx = egui::Context::default();
         theme(&ctx);
-        let mut draw = |events| {
+        let mut draw = move |events| {
             ctx.run(
                 egui::RawInput {
                     events,
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(900., 590.),
-                    )),
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                     ..Default::default()
                 },
                 |ctx| app.draw(ctx),
             )
         };
-        let mut click = |caption: &str, edit: Option<&str>| {
+        move |caption, edit| {
             draw(vec![]);
             let frame = draw(vec![]);
             let pos = frame
@@ -804,7 +843,12 @@ mod tests {
                     if let egui::Shape::Text(t) = &shape.shape
                         && t.galley.text() == caption
                     {
-                        assert!(shape.clip_rect.contains(t.pos));
+                        assert!(
+                            shape.clip_rect.contains(t.pos),
+                            "{caption} at {:?} outside {:?}",
+                            t.pos,
+                            shape.clip_rect
+                        );
                         assert!(shape.clip_rect.contains(t.pos + t.galley.size()));
                         Some(t.pos + t.galley.size() * 0.5)
                     } else {
@@ -835,7 +879,14 @@ mod tests {
                     egui::Event::Text(text.into()),
                 ]);
             }
-        };
+        }
+    }
+
+    fn authorize_at_minimum_size(mode: &str) {
+        let p = project(mode);
+        let (mut app, commands) = app_for_render(&p);
+        app.selected = "workflow".into();
+        let mut click = controls(&mut app, egui::vec2(900., 590.));
         click("20", Some("1"));
         click("Review Codex run & cost", None);
         click("Cancel", None);
@@ -883,6 +934,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n")
     }
+
+    mod coding;
 
     #[test]
     fn town_and_operations_show_only_current_turns_and_match_receipts_to_replies() {
