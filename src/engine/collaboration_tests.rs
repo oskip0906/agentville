@@ -35,11 +35,14 @@ fn save(e: &mut Engine, mode: &str, count: usize) -> Result<()> {
     )
 }
 fn start(e: &mut Engine, model: &str) -> Result<()> {
+    command(e, start_command(e, model, collaboration::DEFAULT_TURNS))
+}
+fn start_command(e: &Engine, model: &str, limit: u64) -> Value {
     let p = project(e);
-    command(
-        e,
-        json!({"type":"startWorkflow","revision":p["brief"]["revision"],"previous":p["workflow"]["id"],"confirmed":!model.is_empty(),"confirmModel":model}),
-    )
+    let previous = &p["workflow"]["id"];
+    json!({"type":"startWorkflow","revision":p["brief"]["revision"],"previous":previous,
+        "confirmed":!model.is_empty(),"confirmModel":model,"turnLimit":limit,
+        "reviewId":collaboration::review_id(&p, previous, model, limit)})
 }
 fn turn(e: &mut Engine) -> Result<Job> {
     let mut jobs = e.tick(now())?;
@@ -127,6 +130,7 @@ fn offline_mail_meeting_board_replan_and_independent_verdict() -> Result<()> {
                 _ => {}
             }
             let result = job.execute(&e.client)?;
+            assert!(job.clone().execute(&e.client).is_err());
             e.reply(job.clone(), Ok(result.clone()))?;
             let accepted = project(&e);
             e.reply(job, Ok(result))?;
@@ -161,7 +165,8 @@ fn live_confirmation_and_model_chosen_assignments_without_calling_a_provider() -
     assert!(start(&mut e, "").is_err());
     assert!(start(&mut e, "mock-model ").is_err());
     let saved = project(&e);
-    let mut denied = json!({"type":"startWorkflow","revision":saved["brief"]["revision"],"previous":null,"confirmModel":"mock-model"});
+    let mut denied = start_command(&e, "mock-model", 20);
+    denied.as_object_mut().unwrap().remove("confirmed");
     assert!(command(&mut e, denied.clone()).is_err());
     for flag in [json!(false), json!("true"), json!(1)] {
         denied["confirmed"] = flag;
@@ -218,6 +223,165 @@ fn live_confirmation_and_model_chosen_assignments_without_calling_a_provider() -
 }
 
 #[test]
+fn exact_model_limit_counts_dispatches_and_preserves_the_last_action() -> Result<()> {
+    // Three residents need ten turns with a first-pass review. A replan
+    // adds five turns with two tasks. Larger teams contribute once each.
+    for (limit, count, complete) in [
+        (1, 3, false),
+        (9, 3, false),
+        (10, 3, true),
+        (17, 6, false),
+        (17, 5, true),
+        (30, 18, true),
+    ] {
+        let (_dir, mut e) = setup()?;
+        e.configured = true;
+        for i in 4..count {
+            command(
+                &mut e,
+                json!({"type":"saveAgent","name":format!("Peer {i}"),"role":"Editor","chief":false,"provider":"sim","instructions":"Edit","memory":""}),
+            )?;
+        }
+        save(&mut e, "codex", count)?;
+        let start = start_command(&e, "mock-model", limit);
+        command(&mut e, start.clone())?;
+        for n in 1..=limit {
+            let job = turn(&mut e)?;
+            let input = &request(&job)["input"];
+            let mut p = project(&e);
+            let w = &p["workflow"];
+            assert_eq!(w["turnLimit"], limit);
+            assert_eq!(w["dispatched"], n);
+            assert_eq!(w["turn"], n - 1);
+            assert!(e.prepare(&p).is_err());
+            let mut response = collaboration::fixture_reply(w, input)?;
+            if input["action"] == "check" && limit <= 10 {
+                response["pass"] = json!(true);
+            }
+            if n == 2 {
+                assert_ne!(input["canSend"], true);
+                let mut extra = response.clone();
+                extra["mail"] = json!({"to":w["reviewer"],"text":"Extra exchange"});
+                assert!(collaboration::accept(&mut p, &extra, e.live.as_ref()).is_err());
+            }
+            e.reply(job.clone(), Ok(response.clone()))?;
+            e.reply(job, Ok(response))?;
+        }
+        let p = project(&e);
+        let w = &p["workflow"];
+        assert_eq!(w["turn"], limit);
+        assert_eq!(w["projectComplete"], complete);
+        assert!(!rows(&p, "memories").is_empty());
+        if complete {
+            assert_eq!(w["status"], "succeeded");
+        } else {
+            assert_eq!(w["status"], "blocked");
+            assert!(s(w, "summary").contains("Turn limit reached"));
+            assert_ne!(w["meeting"]["agenda"], "");
+            assert!(!rows(w, "mail").is_empty());
+            if limit > 1 {
+                assert_ne!(w["pod"]["result"], "");
+                assert_ne!(w["check"], "");
+            }
+        }
+        assert!(e.tick(now())?.is_empty());
+        assert!(command(&mut e, start).is_err());
+        assert!(e.tick(now())?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn live_turns_require_current_consent_and_intact_counters() -> Result<()> {
+    let (_dir, mut e) = setup()?;
+    e.configured = true;
+    save(&mut e, "codex", 3)?;
+    let start = start_command(&e, "mock-model", 17);
+    for value in [
+        Value::Null,
+        json!(0),
+        json!(-1),
+        json!(31),
+        json!(1.5),
+        json!("17"),
+        json!(true),
+        json!(18),
+    ] {
+        let mut invalid = start.clone();
+        invalid["turnLimit"] = value;
+        assert!(command(&mut e, invalid).is_err());
+    }
+    for field in ["turnLimit", "reviewId"] {
+        let mut missing = start.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(command(&mut e, missing).is_err());
+    }
+    let mut old = project(&e);
+    old["brief"]["context"] = json!("Different brief at the same revision");
+    let mut stale = start.clone();
+    stale["reviewId"] = json!(collaboration::review_id(
+        &old,
+        &start["previous"],
+        "mock-model",
+        17
+    ));
+    assert!(command(&mut e, stale).is_err());
+    assert!(e.tick(now())?.is_empty());
+
+    command(&mut e, start)?;
+    let job = turn(&mut e)?;
+    let p = project(&e);
+    let response = collaboration::fixture_reply(&p["workflow"], &request(&job)["input"])?;
+    let mut altered = p.clone();
+    altered["workflow"]["turnLimit"] = json!(30);
+    assert!(collaboration::accept(&mut altered, &response, e.live.as_ref()).is_err());
+    e.reply(job, Ok(response))?;
+    let saved = e.store.get(s(&p, "id"))?;
+    for (key, value) in [
+        ("turnLimit", json!(30)),
+        ("turnLimit", Value::Null),
+        ("turn", json!(0)),
+        ("dispatched", json!(0)),
+        ("model", json!("other")),
+        ("started", json!(now() + 1000)),
+    ] {
+        let mut altered = saved.clone();
+        altered["workflow"][key] = value;
+        assert!(e.prepare(&altered).is_err(), "{key}");
+    }
+    let mut altered = saved;
+    altered["workflow"]["turn"] = json!(0);
+    altered["workflow"]["dispatched"] = json!(0);
+    e.store.put(&altered)?;
+    assert!(e.tick(now())?.is_empty());
+    assert_eq!(project(&e)["workflow"]["status"], "blocked");
+    Ok(())
+}
+
+#[test]
+fn failed_last_request_stays_counted_without_retry() -> Result<()> {
+    let (_dir, mut e) = setup()?;
+    e.configured = true;
+    save(&mut e, "codex", 3)?;
+    for result in [
+        Err(anyhow!("timeout")),
+        Ok(json!({"action":"unknown"})),
+        Ok(json!({"action":"blocked"})),
+    ] {
+        let start = start_command(&e, "mock-model", 1);
+        command(&mut e, start)?;
+        let job = turn(&mut e)?;
+        e.reply(job, result)?;
+        assert!(e.tick(now())?.is_empty());
+        let w = &project(&e)["workflow"];
+        assert_eq!(w["dispatched"], 1);
+        assert_eq!(w["turn"], 0);
+        assert_eq!(w["status"], "blocked");
+    }
+    Ok(())
+}
+
+#[test]
 fn adversarial_responses_have_no_partial_effects() -> Result<()> {
     let (_dir, mut e) = setup()?;
     save(&mut e, "scripted", 4)?;
@@ -265,7 +429,7 @@ fn adversarial_responses_have_no_partial_effects() -> Result<()> {
         for attack in attacks {
             let mut copy = p.clone();
             assert!(
-                collaboration::accept(&mut copy, &attack).is_err(),
+                collaboration::accept(&mut copy, &attack, e.live.as_ref()).is_err(),
                 "{attack}"
             );
             assert_eq!(copy, p);
@@ -274,7 +438,7 @@ fn adversarial_responses_have_no_partial_effects() -> Result<()> {
             let mut changed = p.clone();
             changed["workflow"]["pod"]["result"] =
                 json!(s(&w["pod"], "result").replace("Tuesday", "Wednesday"));
-            let repeat = collaboration::request(&changed, "Review the handoff")?;
+            let repeat = collaboration::request(&changed, "Review the handoff", e.live.as_ref())?;
             assert_eq!(repeat["script"]["pass"], false);
         }
         if valid["action"] == "verdict" {
@@ -285,11 +449,11 @@ fn adversarial_responses_have_no_partial_effects() -> Result<()> {
             ] {
                 let mut copy = p.clone();
                 copy["workflow"][key] = value;
-                assert!(collaboration::accept(&mut copy, valid).is_err());
+                assert!(collaboration::accept(&mut copy, valid, e.live.as_ref()).is_err());
             }
             let mut copy = p.clone();
             copy["workflow"]["pod"]["result"] = json!("Replaced after review");
-            assert!(collaboration::accept(&mut copy, valid).is_err());
+            assert!(collaboration::accept(&mut copy, valid, e.live.as_ref()).is_err());
         }
         let result = valid.clone();
         e.reply(job, Ok(result))?;
@@ -339,7 +503,7 @@ fn stop_override_restart_timeout_and_rejection_fence_pending_replies() -> Result
             }
             _ => command(&mut e, json!({"type":action,"run":run}))?,
         }
-        assert!(job.cancel.load(Ordering::Acquire));
+        assert!(job.flight.cancel.load(Ordering::Acquire));
         start(&mut e, "")?;
         let before = project(&e);
         e.reply(job, Ok(result))?;
@@ -385,7 +549,7 @@ fn final_failed_review_allows_only_an_open_verdict() -> Result<()> {
             assert_eq!(p["workflow"]["round"], 2);
             assert_eq!(p["workflow"]["passed"], false);
             r["complete"] = json!(true);
-            assert!(collaboration::accept(&mut p, &r).is_err());
+            assert!(collaboration::accept(&mut p, &r, e.live.as_ref()).is_err());
             r["complete"] = json!(false);
             r["text"] = json!("Unable to verify criteria.");
             e.reply(job, Ok(r))?;
@@ -409,13 +573,13 @@ fn cancelled_live_job_keeps_its_slot_until_return_and_replayed_stop_is_harmless(
     let p = project(&e);
     let stop = json!({"type":"stopWorkflow","project":p["id"],"commandId":Uuid::new_v4().to_string(),"run":p["workflow"]["id"]});
     e.action(&stop)?;
-    assert!(prior.cancel.load(Ordering::Acquire));
+    assert!(prior.flight.cancel.load(Ordering::Acquire));
     assert!(start(&mut e, "mock-model").is_err());
     e.reply(prior, Err(anyhow!("cancelled")))?;
     start(&mut e, "mock-model")?;
     let next = turn(&mut e)?;
     e.action(&stop)?;
-    assert!(!next.cancel.load(Ordering::Acquire));
+    assert!(!next.flight.cancel.load(Ordering::Acquire));
     assert!(workflow::active(&project(&e)));
     Ok(())
 }
@@ -644,7 +808,7 @@ fn credentials_never_enter_shared_inputs_or_evidence() -> Result<()> {
                 let mut invalid = valid.clone();
                 invalid[key] = json!(forbidden);
                 let mut copy = p.clone();
-                assert!(collaboration::accept(&mut copy, &invalid).is_err());
+                assert!(collaboration::accept(&mut copy, &invalid, e.live.as_ref()).is_err());
                 assert_eq!(p, copy);
             }
         }

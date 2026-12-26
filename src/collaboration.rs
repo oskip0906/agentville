@@ -4,15 +4,86 @@ pub mod recall;
 mod script;
 
 use crate::{
-    engine::{now, rows, s},
+    engine::{digest, now, rows, s},
     team::{clean, event},
     workflow,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-const MAX_TURNS: u64 = 48;
+pub const DEFAULT_TURNS: u64 = 20;
+pub const MAX_MODEL_TURNS: u64 = 30;
+const DEMO_TURNS: u64 = 48;
 const MAX_MS: u64 = 30 * 60 * 1000;
+
+pub fn turn_limit(w: &Value) -> Option<u64> {
+    match s(&w["brief"], "mode") {
+        "scripted" => Some(DEMO_TURNS),
+        "codex" => w["turnLimit"]
+            .as_u64()
+            .filter(|n| (1..=MAX_MODEL_TURNS).contains(n)),
+        _ => None,
+    }
+}
+
+pub fn review_id(p: &Value, previous: &Value, model: &str, limit: u64) -> String {
+    digest(&json!([p["id"], previous, p["brief"], model, limit]).to_string())
+}
+
+// Only one live run is admitted across all projects. Keep consent and the
+// dispatch count outside the workspace so editing or restoring it can't
+// enlarge a budget, rewind the counter or resume a run after restart.
+pub struct LiveRun {
+    pub id: String,
+    started: Value,
+    previous: Value,
+    review: String,
+    pub dispatched: u64,
+}
+
+impl LiveRun {
+    pub fn authorize(p: &mut Value, c: &Value, model: &str) -> Result<Self> {
+        p["workflow"]["turnLimit"] = c["turnLimit"].clone();
+        let limit = turn_limit(&p["workflow"]).context("Choose a turn limit from 1 to 30.")?;
+        let review = review_id(p, &c["previous"], model, limit);
+        ensure!(
+            c["confirmed"] == true && c["confirmModel"] == model && c["reviewId"] == review,
+            "Review the current model, brief, team and turn limit before authorizing charges."
+        );
+        let w = &mut p["workflow"];
+        w["model"] = json!(model);
+        w["dispatched"] = json!(0);
+        Ok(Self {
+            id: s(w, "id").to_owned(),
+            started: w["started"].clone(),
+            previous: c["previous"].clone(),
+            review,
+            dispatched: 0,
+        })
+    }
+}
+
+fn check_turn(p: &Value, live: Option<&LiveRun>, reply: bool) -> Result<()> {
+    let w = &p["workflow"];
+    ensure!(
+        workflow::active(p) && w["brief"] == p["brief"] && within_limits(w, now()),
+        "Expired workflow."
+    );
+    if w["brief"]["mode"] == "codex" {
+        let auth = live.context("Missing run authorization.")?;
+        let limit = turn_limit(w).context("Invalid turn limit.")?;
+        ensure!(
+            w["id"] == auth.id
+                && w["started"] == auth.started
+                && auth.review == review_id(p, &auth.previous, s(w, "model"), limit)
+                && w["dispatched"] == auth.dispatched
+                && auth.dispatched
+                    == w["turn"].as_u64().context("Missing turn.")? + u64::from(reply),
+            "Run authorization or turn count changed."
+        );
+    }
+    Ok(())
+}
 
 pub fn initialize(w: &mut Value) {
     w["started"] = json!(now());
@@ -30,7 +101,10 @@ pub fn within_limits(w: &Value, at: u64) -> bool {
     w["started"]
         .as_u64()
         .is_some_and(|start| at.saturating_sub(start) < MAX_MS)
-        && w["turn"].as_u64().is_some_and(|n| n < MAX_TURNS)
+        && w["turn"]
+            .as_u64()
+            .zip(turn_limit(w))
+            .is_some_and(|(n, limit)| n < limit)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -172,8 +246,14 @@ fn may_send(w: &Value, step: Step) -> bool {
     // In the longest run, reserve one contribution per teammate plus planning,
     // Chief mail reply, decision, two 3-task rounds, replan and verdict.
     let base = rows(&w["brief"], "members").len() + 14;
-    let pairs = ((MAX_TURNS as usize).saturating_sub(base) / 2).min(3);
+    let Some(limit) = turn_limit(w) else {
+        return false;
+    };
+    let pairs = ((limit as usize).saturating_sub(base) / 2).min(3);
     matches!(step, Step::Contribute | Step::Work)
+        && w["turn"]
+            .as_u64()
+            .is_some_and(|n| limit.saturating_sub(n) >= 3)
         && w["actor"] != w["chief"]
         && rows(w, "mail")
             .iter()
@@ -182,7 +262,8 @@ fn may_send(w: &Value, step: Step) -> bool {
             < pairs
 }
 
-pub fn request(p: &Value, role: &str) -> Result<Value> {
+pub fn request(p: &Value, role: &str, live: Option<&LiveRun>) -> Result<Value> {
+    check_turn(p, live, false)?;
     let w = &p["workflow"];
     let step = Step::current(w)?;
     let b = &w["brief"];
@@ -238,6 +319,11 @@ pub fn request(p: &Value, role: &str) -> Result<Value> {
         request["script"] = script::response(step, &request["input"])?;
     }
     Ok(request)
+}
+
+#[cfg(test)]
+pub fn fixture_reply(w: &Value, input: &Value) -> Result<Value> {
+    script::response(Step::current(w)?, input)
 }
 
 fn exact(v: &Value, keys: &[&str]) -> Result<()> {
@@ -508,12 +594,9 @@ fn remember(p: &mut Value, step: Step, actor: &str) -> Result<()> {
     recall::remember(p, actor, kind, &content, shared)
 }
 
-pub fn accept(p: &mut Value, response: &Value) -> Result<()> {
+pub fn accept(p: &mut Value, response: &Value, live: Option<&LiveRun>) -> Result<()> {
+    check_turn(p, live, true)?;
     let w = &p["workflow"];
-    ensure!(
-        workflow::active(p) && w["brief"] == p["brief"] && within_limits(w, now()),
-        "Expired workflow."
-    );
     let step = Step::current(w)?;
     let actor = s(w, "actor").to_owned();
     // A rejected response must not deliver mail, save memory or advance work.
@@ -559,6 +642,13 @@ pub fn accept(p: &mut Value, response: &Value) -> Result<()> {
             return Ok(());
         }
         return Err(error);
+    }
+    let w = &next["workflow"];
+    if workflow::active(&next) && w["turn"].as_u64() == turn_limit(w) {
+        block(
+            &mut next,
+            "Turn limit reached · evidence saved, project open",
+        );
     }
     *p = next;
     Ok(())

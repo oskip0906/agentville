@@ -56,10 +56,24 @@ pub(crate) fn at_pod(run: &Value, id: &str) -> bool {
     run["pod"]["integrator"] == id || rows(&run["pod"], "tasks").iter().any(|t| t["agent"] == id)
 }
 
+pub(crate) fn progress(run: &Value) -> String {
+    let used = if run["brief"]["mode"] == "codex" {
+        run["dispatched"].as_u64()
+    } else {
+        run["turn"].as_u64()
+    };
+    match (used, crate::collaboration::turn_limit(run)) {
+        (Some(n), Some(limit)) if n <= limit => {
+            format!("Turns {n}/{limit} · {} remaining", limit - n)
+        }
+        _ => format!("{} accepted turns · limit unavailable", run["turn"]),
+    }
+}
+
 pub(crate) fn turn(run: &Value) -> String {
     format!(
-        "Turn {} · {} · {}",
-        run["turn"].as_u64().unwrap_or_default(),
+        "{} · {} · {}",
+        progress(run),
         s(run, "phase"),
         who(run, s(run, "actor"))
     )
@@ -196,6 +210,8 @@ pub(super) fn evidence(ui: &mut Ui, run: &Value) {
     title(ui, &format!("{} · {}", runtime(b), s(run, "status")));
     if run["status"] == "running" {
         ui.strong(turn(run));
+    } else {
+        ui.strong(progress(run));
     }
     ui.label(s(run, "summary"));
     if run["override"] == true {
