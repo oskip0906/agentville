@@ -161,6 +161,19 @@ fn start_command(p: &Value, dirty: bool, turns: &str) -> Result<Value, String> {
     }
     if collaboration::collaborative(b) {
         validate(p, b)?;
+        if coding::repository(b) {
+            let spec = &b["coding"];
+            if s(spec, "base").is_empty()
+                || !spec["fileCount"].is_u64()
+                || !spec["locked"].is_array()
+                || rows(spec, "locked").iter().any(|path| !path.is_string())
+            {
+                return Err(
+                    "Repository scope is incomplete. Save the brief again before authorizing."
+                        .into(),
+                );
+            }
+        }
         if live(b) {
             let model = live_model(p);
             if b["mode"] == "codex"
@@ -217,17 +230,17 @@ impl App {
                 format!(
                     "{} · {}\nProject · {} · revision {}\n\n\
                     Turn limit · {limit} · 30 minutes maximum · 90 seconds per turn. \
-                    {limits} Failed turns count. {warning}{}\n\n\
+                    {limits} Failed turns count. {warning}\n\n\
                     The team works without asking for input. Turns may incur charges or use account quota. There is no dollar cap. \
                     Stop prevents further turns but cannot undo requests already sent or their charges.\n\n\
                     Codex receives the saved brief, roles, relevant memory and team outputs, including mail and artifacts. \
                     All selected identities use this model for this run. Their direct providers stay unchanged.\n\n\
-                    {}\n\n{}",
+                    {}\n\n{}{}",
                     collaboration::runtime(b), live_model(p),
                     s(p,"name"),
-                    b["revision"], coding::consent(b),
+                    b["revision"],
                     s(b,"objective"),
-                    team(b)
+                    team(b), coding::consent(b)
                 ),
             );
         } else {
@@ -460,29 +473,39 @@ impl App {
             options.extend([
                 ("scripted".into(), "Team demo · scripted offline".into()),
                 ("chatgpt".into(), "Codex · ChatGPT sign-in".into()),
+                ("repository".into(), "Repository team".into()),
                 ("coding".into(), "Coding team · Python (Linux)".into()),
                 ("codex".into(), "Codex · OpenAI API key".into()),
             ]);
         }
-        // The picker has a separate entry for discoverability. The saved
-        // runtime and consent route are always the existing ChatGPT mode.
-        if coding::selected(&f) {
+        // Both coding variants use the same signed-in runtime on the wire.
+        if coding::repository(&f) {
+            f["mode"] = json!("repository");
+        } else if coding::selected(&f) {
             f["mode"] = json!("coding");
         }
         choice(ui, &mut f, "mode", &options);
-        if f["mode"] == "coding" {
-            f["mode"] = json!("chatgpt");
-            if !coding::selected(&f) {
-                f["coding"] = json!({"root":"", "files":["",""], "checks":""});
+        match s(&f, "mode") {
+            "repository" => {
+                if !coding::repository(&f) {
+                    f["coding"] =
+                        json!({"kind":"repository","root":"","checks":"","locks":"","deps":""});
+                }
+                f["mode"] = json!("chatgpt");
             }
-        } else {
-            f["coding"] = Value::Null;
+            "coding" => {
+                if !coding::selected(&f) || coding::repository(&f) {
+                    f["coding"] = json!({"root":"", "files":["",""], "checks":""});
+                }
+                f["mode"] = json!("chatgpt");
+            }
+            _ => f["coding"] = Value::Null,
         }
         if (f["mode"] == "queue") != (before == "queue") {
             f["criteria"] = json!("");
         }
         if coding::selected(&f) {
-            coding::requirements(ui);
+            coding::requirements(ui, coding::repository(&f));
         } else if ui.button("Load queue example").clicked() {
             f["mode"] = json!("queue");
             f["objective"] = json!("Check lunch-hour service capacity");
@@ -555,7 +578,12 @@ impl App {
         }
         title(ui, "Team");
         let shared = collaboration::collaborative(&f);
-        if coding::selected(&f) {
+        if coding::repository(&f) {
+            small(
+                ui,
+                "Choose the Chief and three or four local teammates. One reviews independently and two or three own changes.",
+            );
+        } else if coding::selected(&f) {
             small(
                 ui,
                 "Select the Chief and exactly three local teammates for two file owners and an independent reviewer.",
@@ -849,7 +877,12 @@ mod tests {
                             t.pos,
                             shape.clip_rect
                         );
-                        assert!(shape.clip_rect.contains(t.pos + t.galley.size()));
+                        assert!(
+                            shape.clip_rect.contains(t.pos + t.galley.size()),
+                            "{caption} ends at {:?} outside {:?}",
+                            t.pos + t.galley.size(),
+                            shape.clip_rect
+                        );
                         Some(t.pos + t.galley.size() * 0.5)
                     } else {
                         None

@@ -217,3 +217,321 @@ fn selecting_coding_saves_a_signed_in_request_and_switching_away_clears_files() 
         assert!(commands.try_recv().is_err());
     }
 }
+
+fn repository() -> Value {
+    let mut p = example();
+    p["brief"]["coding"] = json!({
+        "kind":"repository", "root":"/tmp/fixture", "base":"a".repeat(40), "fileCount":12,
+        "checks":"cargo test --locked --offline\npython3 tests/check.py",
+        "locks":"docs/\n!tests/math.rs", "locked":["docs/readme.md","Cargo.toml"],
+        "deps":"/opt/sdk => @tools\n/home/me/.cargo => @cargo\n/opt/env => .venv"
+    });
+    p
+}
+
+#[test]
+fn repository_brief_validates_the_team_and_multiline_fields() {
+    let mut p = repository();
+    let b = &p["brief"];
+    let spec = crate::ui::coding::request(&b["coding"]);
+    assert_eq!(
+        spec,
+        json!({
+            "kind":"repository", "root":"/tmp/fixture", "checks":b["coding"]["checks"],
+            "locks":b["coding"]["locks"], "deps":b["coding"]["deps"]
+        })
+    );
+    if !crate::ui::coding::SUPPORTED {
+        assert!(validate(&p, b).unwrap_err().contains("Linux"));
+        return;
+    }
+    validate(&p, b).unwrap();
+    for (path, invalid) in [
+        ("/mode", json!("codex")),
+        ("/members", json!(["Ari", "Bee", "Cal"])),
+        ("/coding/root", json!("relative")),
+        ("/coding/checks", json!(" ")),
+        ("/coding/checks", json!("cargo test | less")),
+        ("/coding/checks", json!("cargo test\n".repeat(9))),
+        ("/coding/locks", json!("!tests/")),
+        ("/coding/locks", json!("../parent")),
+        ("/coding/locks", json!(".git/config")),
+        ("/coding/deps", json!("node_modules => node_modules")),
+        ("/coding/deps", json!("/opt/env => /tmp/env")),
+        ("/coding/deps", json!("/opt/env => ../env")),
+    ] {
+        let mut changed = b.clone();
+        *changed.pointer_mut(path).unwrap() = invalid;
+        assert!(validate(&p, &changed).is_err(), "{path}");
+    }
+    for key in ["base", "fileCount", "locked"] {
+        let mut incomplete = p.clone();
+        incomplete["brief"]["coding"][key] = Value::Null;
+        assert!(
+            start_command(&incomplete, false, "30")
+                .unwrap_err()
+                .contains("scope")
+        );
+    }
+    p["brief"]["coding"]["deps"] = json!("");
+    p["brief"]["coding"]["locks"] = json!("");
+    for id in ["Eli", "Fay"] {
+        let mut agent = p["agents"][1].clone();
+        agent["name"] = json!(id);
+        agent["id"] = json!(id);
+        p["agents"].as_array_mut().unwrap().push(agent);
+        p["brief"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(id));
+        p["brief"]["team"] = p["agents"].clone();
+        assert_eq!(start_command(&p, false, "30").is_ok(), id == "Eli");
+    }
+}
+
+#[test]
+fn repository_picker_round_trips_only_editable_fields_and_resets_python() {
+    if !crate::ui::coding::SUPPORTED {
+        return;
+    }
+    let mut p = repository();
+    let spec = crate::ui::coding::request(&p["brief"]["coding"]);
+    p["brief"] = Value::Null;
+    p["workflow"] = Value::Null;
+    for operations in [true, false] {
+        let (mut app, commands) = app_for_render(&p);
+        app.operations = operations;
+        app.selected = "workflow".into();
+        let key = app.key("brief");
+        {
+            let mut click = controls(&mut app, egui::vec2(900., 590.));
+            click("Supervised work", None);
+            click("Coding team · Python (Linux)", None);
+            click("Coding team · Python (Linux)", None);
+            click("Repository team", None);
+        }
+        let draft = app.drafts.edits.get_mut(&key).unwrap();
+        assert_eq!(draft["mode"], "chatgpt");
+        assert_eq!(
+            draft["coding"],
+            json!({"kind":"repository","root":"","checks":"","locks":"","deps":""})
+        );
+        draft["objective"] = json!("Fix math");
+        draft["context"] = json!("Nested project");
+        draft["criteria"] = json!("Tests pass");
+        draft["coding"] = spec.clone();
+        let mut click = controls(&mut app, egui::vec2(1440., 2100.));
+        click("Save brief and team", None);
+        let Message::Command(cmd) = commands.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(cmd["type"], "saveBrief");
+        assert_eq!(cmd["mode"], "chatgpt");
+        assert_eq!(cmd["coding"], spec);
+        click("Repository team", None);
+        click("Coding team · Python (Linux)", None);
+        drop(click);
+        assert_eq!(
+            app.drafts.edits[&key]["coding"],
+            json!({"root":"","files":["",""],"checks":""})
+        );
+    }
+}
+
+#[test]
+fn repository_consent_binds_scope_and_requires_fresh_dependency_trust_in_both_views() {
+    if !crate::ui::coding::SUPPORTED {
+        return;
+    }
+    let p = repository();
+    for operations in [true, false] {
+        let (mut app, commands) = app_for_render(&p);
+        app.operations = operations;
+        app.selected = "workflow".into();
+        let cmd = start_command(&p, false, "30").unwrap();
+        assert_eq!(app.limit_form(&p)["turnLimit"], "30");
+        app.start_saved(&p, cmd.clone());
+        let dialog = app.confirmation.as_ref().unwrap();
+        for phrase in [
+            "Repository team",
+            "Turn limit · 30",
+            "All 12 tracked files",
+            "Locked files · 2",
+            "docs/readme.md",
+            "Cargo.toml",
+            "!tests/math.rs",
+            "cargo test --locked --offline",
+            "python3 tests/check.py",
+            "/opt/sdk => @tools",
+            "offline",
+            "secrets",
+            s(&p["brief"]["coding"], "base"),
+        ] {
+            assert!(dialog.body.contains(phrase), "{phrase}");
+        }
+        let size = egui::vec2(900., 590.);
+        let mut click = controls(&mut app, size);
+        let trust = "I trust the listed dependencies and allow checks to use them.";
+        click("Authorize Codex run", None);
+        assert!(commands.try_recv().is_err());
+        click(trust, None);
+        click("Cancel", None);
+        click("Review Codex run & cost", None);
+        click("Authorize Codex run", None);
+        assert!(commands.try_recv().is_err());
+        click(trust, None);
+        click("Authorize Codex run", None);
+        let Message::Command(sent) = commands.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(sent["confirmed"], true);
+        assert_eq!(sent["reviewId"], cmd["reviewId"]);
+        assert_eq!(sent["turnLimit"], 30);
+        assert_eq!(sent["confirmProvider"], "chatgpt");
+    }
+}
+
+#[test]
+fn repository_diagnostics_show_integrated_exits_and_distinguish_candidate_checks() {
+    let mut p = repository();
+    p["workflow"] = json!({
+        "id":"repository-run","status":"running","brief":p["brief"],
+        "summary":"Candidate · 1 of 2 sandbox checks passed",
+        "pod":{"tasks":[{"agent":"Bee","results":[{"command":"cargo test","exit":101,"passed":false,"actual":"failed"}]}]},
+        "coding":{"kind":"repository","message":"Waiting for integration","results":[]}
+    });
+    for operations in [true, false] {
+        let (mut app, _) = app_for_render(&p);
+        let text = render(&mut app, "workflow", operations);
+        assert!(text.contains("Waiting for integration"));
+        assert!(text.contains("Candidate checks · Bee"));
+        assert!(text.contains("No integrated check results yet"));
+        assert!(!text.contains("No local check results yet"));
+    }
+    p["workflow"]["coding"] = json!({
+        "kind":"repository","message":"Check failed",
+        "results":[{"command":"cargo test","actual":"math failed\nline 17","exit":101,"passed":false},
+            {"command":"python3 tests/check.py","actual":"success","exit":0,"passed":true}],
+        "diff":"--- a/tests/math.rs\n+++ b/tests/math.rs\n-assert!(false);"
+    });
+    for operations in [true, false] {
+        let (mut app, _) = app_for_render(&p);
+        let text = render(&mut app, "workflow", operations);
+        for phrase in [
+            "Repository team",
+            "Check failed",
+            "Fail · exit 101 · cargo test",
+            "math failed\nline 17",
+            "Pass · exit 0 · python3 tests/check.py",
+            "Review changes to tests",
+            "tests/math.rs",
+            "Review diff",
+        ] {
+            assert!(text.contains(phrase), "{phrase} in {text}");
+        }
+        assert!(!text.contains("Expected ·"));
+    }
+}
+
+#[test]
+fn reopening_consent_at_minimum_size_starts_at_the_top() {
+    if !crate::ui::coding::SUPPORTED {
+        return;
+    }
+    let mut p = repository();
+    p["brief"]["coding"]["deps"] = json!("");
+    let (mut app, commands) = app_for_render(&p);
+    app.selected = "workflow".into();
+    let command = start_command(&p, false, "30").unwrap();
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    let frame = |app: &mut App, events| {
+        ctx.run(
+            egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 590.),
+                )),
+                ..Default::default()
+            },
+            |ctx| app.draw(ctx),
+        )
+    };
+    let offset = |app: &mut App| {
+        let output = frame(app, vec![]);
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| {
+                if let egui::Shape::Text(t) = &shape.shape
+                    && t.galley.text().contains("Turn limit · 30")
+                {
+                    return Some(shape.clip_rect.top() - t.pos.y);
+                }
+                None
+            })
+            .unwrap()
+    };
+    app.start_saved(&p, command.clone());
+    assert_eq!(app.confirmation.as_ref().unwrap().dependency_trust, None);
+    frame(&mut app, vec![]);
+    let top = offset(&mut app);
+    assert!(top <= 0.);
+    frame(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(egui::pos2(450., 295.)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -220.),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    for _ in 0..30 {
+        frame(&mut app, vec![]);
+    }
+    assert!(offset(&mut app) > 100.);
+    app.confirmation = None;
+    frame(&mut app, vec![]);
+    app.start_saved(&p, command.clone());
+    frame(&mut app, vec![]);
+    assert_eq!(offset(&mut app), top);
+    p["brief"]["coding"]["deps"] = json!("/opt/new => @tools");
+    app.state = Arc::new(json!({"project":p}));
+    frame(&mut app, vec![]);
+    assert!(app.confirmation.is_none());
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn branch_confirmation_repeats_the_warning_and_diff_without_reauthorizing_mounts() {
+    if !crate::ui::coding::SUPPORTED {
+        return;
+    }
+    let mut p = repository();
+    let diff = "!!! WARNING: TEST/CONFIG CHANGE: src/lib.rs\n--- a/tests/math.rs\n+++ b/tests/math.rs\n-assert!(false);";
+    p["workflow"] = json!({
+        "id":"proposal","status":"succeeded","brief":p["brief"],
+        "coding":{"kind":"repository","diff":diff,"token":"saved","canApply":true,"canDiscard":true}
+    });
+    for operations in [false, true] {
+        let (mut app, commands) = app_for_render(&p);
+        app.operations = operations;
+        app.selected = "workflow".into();
+        controls(&mut app, egui::vec2(900., 590.))("Apply to new branch", None);
+        let dialog = app.confirmation.as_ref().unwrap();
+        assert_eq!(dialog.dependency_trust, None);
+        assert!(dialog.body.contains("Review changes to tests"));
+        let warning = dialog
+            .body
+            .strip_suffix(diff)
+            .expect("complete unmodified patch");
+        assert!(warning.contains("src/lib.rs"));
+        assert!(warning.contains("tests/math.rs"));
+        assert!(dialog.body.contains("/tmp/fixture"));
+        assert_eq!(dialog.command["token"], "saved");
+        assert!(commands.try_recv().is_err());
+    }
+}

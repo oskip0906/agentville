@@ -12,6 +12,7 @@ pub(crate) fn current(p: &Value) -> Option<&Value> {
 
 pub(crate) fn runtime(b: &Value) -> &'static str {
     match s(b, "mode") {
+        "chatgpt" if coding::repository(b) => "Repository team · Codex ChatGPT",
         "chatgpt" if coding::selected(b) => "Python · Codex ChatGPT",
         "chatgpt" => "Codex · ChatGPT sign-in",
         "codex" => "Codex · OpenAI API key",
