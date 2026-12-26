@@ -190,7 +190,7 @@ pub(super) fn artifact(r: &Value) -> Result<&str> {
     let code = s(r, "artifact");
     ensure!(
         !code.trim().is_empty() && code.len() <= 2048,
-        "Expected a complete small program."
+        super::ReplyIssue("Expected a complete small program.")
     );
     screen(code, 2048)?;
     Ok(code)

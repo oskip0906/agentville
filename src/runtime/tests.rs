@@ -227,6 +227,11 @@ fn never_salvage_text_from_untrusted_or_partial_output() {
         *r.pointer_mut(path).unwrap() = bad;
         reject(r);
     }
+    for key in ["questions", "question", "approval_request"] {
+        let mut r = response();
+        r[key] = json!([]);
+        reject(r);
+    }
     for path in ["", "/output/0", "/output/1", "/output/1/content/0"] {
         let mut r = response();
         r.pointer_mut(path).unwrap()["required_action"] = json!({"type":"submit_tool_outputs"});

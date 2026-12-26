@@ -50,7 +50,7 @@ fn schema(input: &Value) -> Result<Value> {
     fields["action"] = json!({"type":"string","enum":[action]});
     let mut variants = vec![
         record(fields.clone()),
-        record(json!({"action":{"type":"string","enum":["blocked"]}})),
+        record(json!({"action":{"type":"string","enum":["blocked"]},"reason":text})),
     ];
     if input["repository"] == true {
         variants.push(record(json!({"action":{"type":"string","enum":["inspect"]},
@@ -539,10 +539,24 @@ impl Rpc<'_> {
                     let board = input["repository"] == true
                         && matches!(input["action"].as_str(), Some("decide" | "replan"))
                         && output["record"]["action"] == input["action"];
-                    ensure!(
-                        matches_shape(&output, shape),
-                        if board { INVALID_BOARD } else { INVALID }
-                    );
+                    if !matches_shape(&output, shape) {
+                        // Only a correlated, isolated final record can request a
+                        // correction. Discard all its data except verified usage.
+                        let record = &output["record"];
+                        ensure!(
+                            only_fields(&output, &["record"])
+                                && crate::runtime::team_record(record),
+                            INVALID
+                        );
+                        let rejected = if board {
+                            "assignment"
+                        } else if record["action"] == "blocked" && record.get("reason").is_none() {
+                            "reason"
+                        } else {
+                            "fields"
+                        };
+                        return Ok(json!({"rejected":rejected,"usage":usage}));
+                    }
                     let mut answer = output["record"].take();
                     if board {
                         // Normalize only after validating the entire closed record, including

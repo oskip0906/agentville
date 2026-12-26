@@ -363,10 +363,11 @@ fn failed_last_request_stays_counted_without_retry() -> Result<()> {
     let (_dir, mut e) = setup()?;
     e.configured = true;
     save(&mut e, "codex", 3)?;
-    for result in [
-        Err(anyhow!("timeout")),
-        Ok(json!({"action":"unknown"})),
-        Ok(json!({"action":"blocked"})),
+    for (result, counted) in [
+        (Err(anyhow!("timeout")), 0),
+        (Ok(json!({"action":"unknown"})), 0),
+        (Ok(json!({"action":"blocked"})), 1),
+        (Ok(json!({"action":"blocked","reason":"Need context."})), 1),
     ] {
         let start = start_command(&e, "mock-model", 1);
         command(&mut e, start)?;
@@ -375,7 +376,7 @@ fn failed_last_request_stays_counted_without_retry() -> Result<()> {
         assert!(e.tick(now())?.is_empty());
         let w = &project(&e)["workflow"];
         assert_eq!(w["dispatched"], 1);
-        assert_eq!(w["turn"], 0);
+        assert_eq!(w["turn"], counted);
         assert_eq!(w["status"], "blocked");
     }
     Ok(())
@@ -492,7 +493,7 @@ fn stop_override_restart_timeout_and_rejection_fence_pending_replies() -> Result
             "reject" | "blocked" | "runtime error" => {
                 let result = match action {
                     "reject" => Ok(json!({"action":"ask_user","text":"not recorded"})),
-                    "blocked" => Ok(json!({"action":"blocked"})),
+                    "blocked" => Ok(json!({"action":"blocked","reason":"Permission denied."})),
                     _ => Err(anyhow!("not recorded")),
                 };
                 e.reply(job, result)?;
@@ -873,29 +874,129 @@ fn signed_in_workflow_uses_exact_consent_and_saves_only_verified_counts() -> Res
 }
 
 #[test]
-fn signed_in_plan_accepts_blocked_without_advancing_or_retrying() -> Result<()> {
+fn safety_blocks_and_requests_are_final_even_with_turns_left() -> Result<()> {
     let (_dir, mut e) = setup()?;
     save(&mut e, "chatgpt", 4)?;
-    start(&mut e, runtime::signed_in::MODEL)?;
-    let job = turn(&mut e)?;
-    assert_eq!(request(&job)["input"]["action"], "plan");
-    let before = project(&e);
-    let response = signed_in_reply(json!({"action":"blocked"}));
-    assert!(e.reply(job, Ok(response))?.is_empty());
-    assert!(e.tick(now())?.is_empty());
+    for answer in [
+        json!({"action":"blocked","reason":"Sandbox unavailable."}),
+        json!({"action":"blocked","reason":"Permission required."}),
+        json!({"action":"blocked","reason":"Locked test file."}),
+        json!({"action":"blocked","reason":"Which file should I edit?"}),
+        json!({"action":"blocked","reason":"Need user input."}),
+        json!({"action":"blocked","reason":"password=synthetic"}),
+        json!({"action":"blocked","questions":[]}),
+        json!({"action":"plan","request_user_input":{}}),
+        json!({"action":"ask_user"}),
+    ] {
+        start(&mut e, runtime::signed_in::MODEL)?;
+        let job = turn(&mut e)?;
+        let result = runtime::signed_in::fixture_record(request(&job), &answer);
+        e.reply(job, result)?;
+        assert!(e.tick(now())?.is_empty());
+        let p = project(&e);
+        let w = &p["workflow"];
+        assert_eq!(w["status"], "blocked");
+        assert_eq!(w["projectComplete"], false);
+        assert_eq!(w["dispatched"], 1);
+        assert_eq!(w["mail"], json!([]));
+        assert!(!p.to_string().contains("password=synthetic"));
+    }
+    Ok(())
+}
 
-    let after = project(&e);
-    let w = &after["workflow"];
-    assert_eq!(w["status"], "blocked");
-    assert!(s(w, "summary").starts_with("Resident blocked"));
-    assert_eq!(w["projectComplete"], false);
-    assert_eq!(w["actor"], w["chief"]);
-    assert_eq!(w["turn"], 0);
-    assert_eq!(w["dispatched"], 1);
-    assert_eq!(w["usage"][0]["turn"], 1);
-    assert_eq!(w["mail"], json!([]));
-    assert_eq!(w["meeting"], before["workflow"]["meeting"]);
-    assert_eq!(after["memories"], before["memories"]);
+#[test]
+fn second_block_in_opening_exchange_becomes_a_concern_and_reaches_a_verdict() -> Result<()> {
+    let reason = "Blocked by missing test expectations.";
+    let fallback = "Teammate blocked again without a valid reason.";
+    for (blocked_step, block, expected) in [
+        (
+            "contribute",
+            json!({"action":"blocked","reason":reason}),
+            reason,
+        ),
+        ("reply", json!({"action":"blocked","reason":reason}), reason),
+        ("contribute", json!({"action":"blocked"}), fallback),
+        ("reply", json!({"action":"blocked","reason":"  "}), fallback),
+    ] {
+        let (_dir, mut e) = setup()?;
+        save(&mut e, "chatgpt", 4)?;
+        start(&mut e, runtime::signed_in::MODEL)?;
+        let mut blocks = 0;
+        let mut decided = false;
+        while workflow::active(&project(&e)) {
+            let job = turn(&mut e)?;
+            let input = &request(&job)["input"];
+            let w = &project(&e)["workflow"];
+            let mut answer = collaboration::fixture_reply(w, input)?;
+            if input["action"] == blocked_step && blocks < 2 {
+                if blocks == 1 {
+                    let prompt = if expected == reason {
+                        reason
+                    } else {
+                        "supply a short reason"
+                    };
+                    assert!(s(input, "retry").contains(prompt));
+                    assert!(s(w, "summary").contains(prompt));
+                }
+                blocks += 1;
+                let result = runtime::signed_in::fixture_record(request(&job), &block);
+                e.reply(job, result)?;
+                continue;
+            } else if input["action"] == "decide" {
+                assert_eq!(w["mail"][0]["status"], "concern");
+                assert_eq!(rows(input, "contributions").len(), 3);
+                assert_eq!(input["contributions"][0]["concern"], expected);
+                assert_eq!(w["turn"], rows(w, "usage").len());
+                assert_eq!(w["dispatched"], rows(w, "usage").len() + 1);
+                assert!(input["retry"].is_null());
+                decided = true;
+            } else if input["action"] == "check" {
+                answer["pass"] = json!(true);
+            }
+            e.reply(job, Ok(signed_in_reply(answer)))?;
+        }
+        assert!(decided);
+        assert_eq!(project(&e)["workflow"]["status"], "succeeded");
+    }
+    Ok(())
+}
+
+#[test]
+fn exhausted_worker_step_and_failed_review_share_one_replan() -> Result<()> {
+    for repeat in [false, true] {
+        let (_dir, mut e) = setup()?;
+        save(&mut e, "chatgpt", 4)?;
+        let cmd = start_command(&e, runtime::signed_in::MODEL, 30);
+        command(&mut e, cmd)?;
+        let mut replans = 0;
+        while workflow::active(&project(&e)) {
+            let job = turn(&mut e)?;
+            let input = &request(&job)["input"];
+            let w = &project(&e)["workflow"];
+            let mut answer = collaboration::fixture_reply(w, input)?;
+            match s(input, "action") {
+                "work" if repeat || w["round"] == 1 => {
+                    answer = json!({"action":"blocked","reason":"Missing specs."});
+                }
+                "replan" => {
+                    replans += 1;
+                    assert_eq!(input["actor"], input["chief"]);
+                    assert_eq!(input["setback"]["action"], "work");
+                    assert!(s(&input["setback"], "reason").contains("Missing specs."));
+                }
+                "check" => answer["pass"] = json!(false),
+                _ => {}
+            }
+            e.reply(job, Ok(signed_in_reply(answer)))?;
+        }
+        let w = &project(&e)["workflow"];
+        assert_eq!(replans, 1);
+        assert_eq!(w["round"], 2);
+        assert_eq!(w["status"], if repeat { "blocked" } else { "failed" });
+        assert_eq!(w["projectComplete"], false);
+        assert_eq!(w["dispatched"], rows(w, "usage").len());
+        assert!(e.tick(now())?.is_empty());
+    }
     Ok(())
 }
 
@@ -904,41 +1005,88 @@ fn signed_in_reply(answer: Value) -> Value {
 }
 
 #[test]
-fn signed_in_contribution_without_text_leaves_mail_saved_and_work_unchanged() -> Result<()> {
+fn opening_mail_and_reasonless_block_recover_on_a_counted_turn() -> Result<()> {
     let (_dir, mut e) = setup()?;
     save(&mut e, "chatgpt", 4)?;
     start(&mut e, runtime::signed_in::MODEL)?;
     let plan = turn(&mut e)?;
     let team = &request(&plan)["input"]["team"];
     let answer = json!({
-        "action":"plan","agenda":"Split the orchard handoff into owner and opening day lines.",
-        "reviewer":team[2]["id"],"to":team[1]["id"],"text":"Draft the owner line naming Marlow."
+        "action":"plan",
+        "agenda":"Implement the two requested operator fixes: line_total multiplies price by units; shipping_fee is 0 at 5000 cents or more, otherwise 450. Keep functions and tests intact; validate both fixes together with the supplied unittest command.",
+        "reviewer":team[2]["id"],
+        "text":"Please review the completed two-operator changes independently against the objective and criteria. Check that the fixes work together and the three tests pass; report any issue without changing code.",
+        "to":team[1]["id"]
     });
-    e.reply(plan, Ok(signed_in_reply(answer)))?;
-
+    let result = runtime::signed_in::fixture_record(request(&plan), &answer);
+    e.reply(plan, result)?;
     let job = turn(&mut e)?;
     let input = &request(&job)["input"];
     assert_eq!(input["action"], "contribute");
-    assert_eq!(input["canSend"], true);
-    assert_eq!(input["mail"][0]["status"], "saved");
+    assert_eq!(input["stage"], "meeting");
+    assert!(s(request(&job), "instructions").contains("No work exists yet"));
+    assert!(s(&input["mail"][0], "text").contains("suggest a plan"));
+    assert!(!input.to_string().contains("review the completed"));
     let before = project(&e);
-    assert_eq!(before["workflow"]["mail"], input["mail"]);
-    let response = signed_in_reply(crate::tests::orchard_contribution_without_text());
-    assert!(e.reply(job, Ok(response))?.is_empty());
-    assert!(e.tick(now())?.is_empty());
-
+    let response = runtime::signed_in::fixture_record(request(&job), &json!({"action":"blocked"}))?;
+    e.reply(job.clone(), Ok(response))?;
     let after = project(&e);
     let w = &after["workflow"];
-    assert_eq!(w["status"], "blocked");
-    assert!(s(w, "summary").starts_with("Turn rejected"));
-    assert_eq!(w["projectComplete"], false);
-    assert_eq!(w["turn"], 1);
+    assert_eq!(w["status"], "running");
+    assert_eq!(w["turn"], 2);
     assert_eq!(w["dispatched"], 2);
     assert_eq!(w["usage"][1]["turn"], 2);
     for field in ["actor", "phase", "mail", "meeting", "pod"] {
         assert_eq!(w[field], before["workflow"][field], "{field}");
     }
     assert_eq!(after["memories"], before["memories"]);
+    let retry = turn(&mut e)?;
+    let packet = &request(&retry)["input"];
+    assert_eq!(packet["action"], input["action"]);
+    assert_eq!(packet["actor"], input["actor"]);
+    assert!(s(packet, "retry").contains("reason"));
+    let corrected =
+        json!({"action":"contribute","text":"Plan separate changes and run the supplied tests."});
+    let result = runtime::signed_in::fixture_record(request(&retry), &corrected);
+    e.reply(retry, result)?;
+    let p = project(&e);
+    let w = &p["workflow"];
+    assert_eq!(w["turn"], 3);
+    assert_eq!(w["dispatched"], 3);
+    assert_eq!(rows(w, "usage").len(), 3);
+    assert_eq!(w["meeting"]["contributions"][0]["text"], corrected["text"]);
+    assert_eq!(w["mail"][0]["status"], "delivered");
+    assert_eq!(request(&turn(&mut e)?)["input"]["action"], "reply");
+    Ok(())
+}
+
+#[test]
+fn rejected_contribution_cannot_deliver_or_send_mail() -> Result<()> {
+    let (_dir, mut e) = setup()?;
+    save(&mut e, "chatgpt", 4)?;
+    start(&mut e, runtime::signed_in::MODEL)?;
+    let plan = turn(&mut e)?;
+    let answer = collaboration::fixture_reply(&project(&e)["workflow"], &request(&plan)["input"])?;
+    e.reply(plan, Ok(signed_in_reply(answer)))?;
+    let job = turn(&mut e)?;
+    let input = &request(&job)["input"];
+    assert_eq!(input["canSend"], true);
+    let before = project(&e);
+    let bad = json!({"action":"contribute","mail":{"to":input["reviewer"],"text":"Rejected message."},"text":" "});
+    e.reply(job, Ok(signed_in_reply(bad)))?;
+    let p = project(&e);
+    let w = &p["workflow"];
+    assert_eq!(w["status"], "running");
+    assert_eq!(w["mail"], before["workflow"]["mail"]);
+    assert_eq!(w["meeting"], before["workflow"]["meeting"]);
+    assert_eq!(p["memories"], before["memories"]);
+    assert!(!p.to_string().contains("Rejected message."));
+    let retry = turn(&mut e)?;
+    assert!(s(&request(&retry)["input"], "retry").contains("Invalid text"));
+    let response = signed_in_reply(crate::tests::orchard_contribution_without_text());
+    e.reply(retry, Ok(response))?;
+    assert_eq!(project(&e)["workflow"]["status"], "blocked");
+    assert!(e.tick(now())?.is_empty());
     Ok(())
 }
 
