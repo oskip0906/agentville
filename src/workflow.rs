@@ -1,6 +1,5 @@
-//! One serial offline workflow reserves one turn and its entire team. Direct
-//! turns, queues and provider receipts stay separate. There is deliberately no
-//! Companion, Job, tool registry or user callback in the execution interface.
+//! A serial workflow reserves one turn and its entire team. Queue calculations
+//! stay local. Collaboration goes through the separate turn coordinator.
 use crate::{
     engine::{rows, s},
     team::{busy, clean, event, members},
@@ -27,12 +26,27 @@ fn roster(p: &Value, c: &Value) -> Result<Vec<Value>> {
         agents.iter().filter(|a| a["chief"] == true).count() == 1,
         "The project needs exactly one Chief."
     );
+    if collaborative(c) {
+        ensure!(
+            ids.len() >= 3,
+            "Choose a Chief and at least two teammates for independent review."
+        );
+    }
     let mut team = Vec::new();
     for id in ids {
         let a = agents
             .iter()
             .find(|a| a["id"] == id)
             .context("Resident missing.")?;
+        if collaborative(c) {
+            for field in ["name", "role"] {
+                crate::memory::check_credentials(s(a, field))?;
+            }
+            ensure!(
+                local(a),
+                "Collaboration requires local identities without T3 bindings."
+            );
+        }
         team.push(json!({
             "id":id, "name":a["name"], "role":a["role"], "chief":a["chief"],
             "provider":a["provider"], "model":a["model"], "transport":a["transport"]
@@ -46,9 +60,13 @@ fn roster(p: &Value, c: &Value) -> Result<Vec<Value>> {
     Ok(team)
 }
 
+pub fn collaborative(b: &Value) -> bool {
+    matches!(s(b, "mode"), "codex" | "scripted")
+}
+
 fn fields(c: &Value) -> Result<Value> {
     ensure!(
-        matches!(s(c, "mode"), "queue" | "supervised"),
+        matches!(s(c, "mode"), "queue" | "supervised") || collaborative(c),
         "Choose a supported workflow mode."
     );
     let mut value = json!({"mode":c["mode"]});
@@ -66,6 +84,9 @@ fn fields(c: &Value) -> Result<Value> {
             !s(c, key).trim().is_empty(),
             "Objective, context and success criteria are required."
         );
+        if collaborative(c) {
+            crate::memory::check_credentials(s(c, key))?;
+        }
         value[key] = json!(clean(s(c, key), limit, false)?);
     }
     Ok(value)
@@ -96,29 +117,31 @@ pub fn save(p: &mut Value, c: &Value) -> Result<()> {
 fn local(a: &Value) -> bool {
     a["provider"] == "sim"
         && a["model"] == "local"
+        && (a["threadId"].is_null() || a["threadId"] == "")
         && (a["transport"].is_null() || a["transport"] == "sim")
 }
 
 pub fn check_team(p: &Value) -> Result<()> {
     let b = &p["brief"];
     let team = roster(p, b)?;
-    for a in &team {
-        ensure!(
-            local(a),
-            "{} cannot run autonomously. Only the offline simulator disables questions. Use supervised controls for T3.",
-            s(a, "name")
-        );
-    }
     ensure!(
         b["team"] == json!(team),
         "Team changed. Review and save the brief again."
     );
-    ensure!(
-        !rows(p, "agents")
-            .iter()
-            .any(|a| busy(a) && rows(b, "members").contains(&a["id"])),
-        "Finish or reconcile selected residents' work first."
-    );
+    for a in rows(p, "agents")
+        .iter()
+        .filter(|a| rows(b, "members").contains(&a["id"]))
+    {
+        ensure!(
+            local(a),
+            "{} cannot run autonomously. Use supervised controls for T3.",
+            s(a, "name")
+        );
+        ensure!(
+            !busy(a),
+            "Finish or reconcile selected residents' work first."
+        );
+    }
     Ok(())
 }
 
@@ -133,16 +156,19 @@ pub fn start(p: &mut Value, c: &Value) -> Result<()> {
     );
     fields(b)?;
     ensure!(
-        b["mode"] == "queue",
-        "Supervised briefs require direct controls. Choose queue simulation for autonomous work."
+        b["mode"] == "queue" || collaborative(b),
+        "Supervised briefs require direct controls."
     );
     check_team(p)?;
     let chief = b["team"][0]["id"].clone();
-    let run = json!({
+    let mut run = json!({
         "id":c["commandId"], "brief":b, "chief":chief, "status":"running",
         "phase":"plan", "projectComplete":false, "steps":[],
         "summary":"Chief is checking the brief and dividing the work."
     });
+    if collaborative(b) {
+        crate::collaboration::initialize(&mut run);
+    }
     if !p["workflow"].is_null() {
         let mut history = rows(p, "history").to_vec();
         history.insert(0, p["workflow"].take());
@@ -152,7 +178,7 @@ pub fn start(p: &mut Value, c: &Value) -> Result<()> {
     p["workflow"] = run;
     event(
         p,
-        "Chief started a local team workflow",
+        "Chief started a team workflow",
         chief.as_str().unwrap_or_default(),
     );
     Ok(())

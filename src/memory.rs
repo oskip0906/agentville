@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashSet, sync::LazyLock};
 use uuid::Uuid;
 
-const MAX_RECORDS: usize = 500;
+pub(crate) const MAX_RECORDS: usize = 500;
 const PRIVATE_TTL: u64 = 30 * 24 * 60 * 60 * 1000;
 
 fn member(p: &Value, agent: &str) -> bool {
@@ -34,15 +34,21 @@ fn fingerprint(project: &str, owner: &str, text: &str) -> String {
     )
 }
 
-fn check_credentials(value: &str) -> Result<()> {
+pub(crate) fn check_credentials(value: &str) -> Result<()> {
     // A heuristic shared by writes and recall. It can reject benign examples
     // and cannot recognize every unlabelled, encoded or unfamiliar credential.
+    // Exempt just a numeric test report. Continue checking the rest of the
+    // same message, including any other assignments to "pass".
+    static TEST_SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:tests?|checks?)\s+pass\s*:\s*[0-9]+\s+of\s+[0-9]+\b").unwrap()
+    });
     static SECRET: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?ix)
-            # Match field suffixes so prefixes like AWS_, DB_ or client work.
+            # Allow prefixed names, numbered or environment-specific labels
+            # and closing Markdown emphasis around a field name.
             (?:password|passwd|passphrase|pwd|(?:\b|[_-])pass|secret|token|authorization|cookie
                |(?:api|private|secret|access|signing|encryption|account)[\s_-]?key(?:[\s_-]?id)?)
-               ["']?\s*(?:[:=]|->|→|\bis\b)\s*\S
+               [0-9]*(?:[-_](?:prod(?:uction)?|dev|test|staging|local|qa|[0-9]+))*["'*_`]*\s*(?:[:=]|->|→|\bis\b)\s*\S
             |--(?:[a-z0-9]+[-_])*(?:pass(?:word|wd|phrase)?|pwd|secret|token|key(?:[-_]id)?|auth|cookie)
                (?:\s+|=)\S
             |\bbearer\s+\S+|\bbasic\s+[\w+/]{8,}={1,2}
@@ -55,8 +61,8 @@ fn check_credentials(value: &str) -> Result<()> {
         "#).unwrap()
     });
     ensure!(
-        !SECRET.is_match(value),
-        "Remove credentials before saving memory."
+        !SECRET.is_match(&TEST_SUMMARY.replace_all(value, "tests passed")),
+        "Remove credentials before saving or sharing this text."
     );
     Ok(())
 }
@@ -86,13 +92,28 @@ fn content(kind: &str, text: &str) -> Result<String> {
     Ok(text)
 }
 
+#[derive(Debug)]
+pub(crate) struct Full;
+
+impl std::fmt::Display for Full {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Memory full. Delete an entry first.")
+    }
+}
+
+impl std::error::Error for Full {}
+
 fn current(m: &Value, at: u64) -> bool {
     m["expires"].as_u64().is_none_or(|until| at < until)
 }
 
 pub(crate) fn entries(p: &Value) -> impl Iterator<Item = &Value> {
+    entries_in(p, "memories")
+}
+
+fn entries_in<'a>(p: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     let at = now();
-    rows(p, "memories")
+    rows(p, key)
         .iter()
         .filter(move |m| m["project"] == p["id"] && current(m, at))
 }
@@ -141,10 +162,7 @@ fn save(
             && p.get("forgotten").is_none_or(Value::is_array),
         "Invalid memory store."
     );
-    ensure!(
-        previous.is_some() || entries(p).count() < MAX_RECORDS,
-        "Memory full. Delete an entry first."
-    );
+    ensure!(previous.is_some() || entries(p).count() < MAX_RECORDS, Full);
 
     let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let mut entry = json!({
@@ -249,7 +267,17 @@ pub fn retrieve(p: &Value, agent: &str, query: &str, budget: usize) -> Value {
         return json!([]);
     }
     let mut ranked = Vec::new();
-    for m in entries(p).filter(|m| m["owner"] == "" || m["owner"] == agent) {
+    // The settings snapshot includes demo records for editing. Select by both
+    // origin and store before ranking, even if a snapshot is passed here.
+    let demo = p["workflow"]["brief"]["mode"] == "scripted";
+    let regular = entries(p)
+        .filter(|m| m["source"] == "manual" || (!demo && !s(m, "source").starts_with("demo:")));
+    let samples =
+        entries_in(p, "demoMemories").filter(|m| demo && s(m, "source").starts_with("demo:"));
+    for m in regular
+        .chain(samples)
+        .filter(|m| m["owner"] == "" || m["owner"] == agent)
+    {
         let text = normalized(s(m, "text"));
         let matches = terms(&text).intersection(&words).count();
         if matches > 0 {
@@ -430,11 +458,28 @@ mod tests {
     }
 
     #[test]
+    fn numeric_test_summaries_can_be_saved_and_recalled() -> Result<()> {
+        let mut p = project();
+        let report = "All tests pass: 39 of 39";
+        remember(&mut p, "", "fact", report, "run:1")?;
+        assert_eq!(retrieve(&p, "lead", "tests", 600)[0]["text"], report);
+        assert!(check_credentials("pass_rate: 99%, token_count=48").is_ok());
+        assert!(check_credentials("pass: synthetic").is_err());
+        assert!(check_credentials("Tests pass: synthetic").is_err());
+        Ok(())
+    }
+
+    #[test]
     fn block_credentials_on_write_and_recheck_legacy_project_records() -> Result<()> {
         let mut p = project();
         remember(&mut p, "", "fact", "Release process", "run:1")?;
         let original = p.clone();
         for sample in [
+            "**Password**: x",
+            "API_KEY_PROD=x",
+            "password1=x",
+            "All tests pass: 39 of 39. DB_PASS=synthetic",
+            "All tests pass: 39 of 39. **Password**: x",
             "AWS_SECRET_ACCESS_KEY=synthetic",
             "AWS_ACCESS_KEY_ID=synthetic",
             "SECRET_KEY='synthetic'",

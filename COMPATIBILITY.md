@@ -1,6 +1,6 @@
-# T3 companion compatibility
+# Runtime compatibility
 
-AgentVille delegates sign-in, discovery, model selection, approvals and provider execution to the installed T3 Code runtime. It neither embeds upstream source nor implements provider sign-in. The default CLI manages its own transient authorization. The optional MCP adapter uses an existing operator-supplied outside-agent grant in process memory. Neither path reads the T3 database or handles provider credentials.
+For supervised work, AgentVille delegates sign-in, discovery, model selection, approvals and provider execution to the installed T3 Code runtime. It neither embeds upstream source nor implements provider sign-in. The default CLI manages its own transient authorization. The optional MCP adapter uses an existing operator-supplied outside-agent grant in process memory. Neither path reads the T3 database or handles provider credentials.
 
 ## Reference surface
 
@@ -20,7 +20,7 @@ Reviewed the [driver registry](https://github.com/pingdotgg/t3code/blob/cab04cb3
 | Muse Code | Host sign-in or instance key |
 | fx | Machine login and configured backend |
 
-Both transports accept all eleven routes. CLI discovery identifies existing supervised threads. MCP discovery uses native instance and model IDs and can launch a new supervised thread. There is no driver allowlist or conversion between auth methods. Availability depends on the native installation, account, license, host OS and support for approval-required execution. Unavailable or unsupervised configurations cannot be used for live dispatch.
+Both transports accept all eleven routes. CLI discovery identifies existing supervised threads. MCP discovery uses native instance and model IDs and can launch a new supervised thread. There is no driver allowlist or conversion between auth methods. Availability depends on the native installation, account, license, host OS and support for approval-required execution. Unavailable or unsupervised T3 configurations cannot be used for T3 dispatch.
 
 ## Checks and limits
 
@@ -38,3 +38,17 @@ Based on the pinned [outside-agent guide](https://github.com/pingdotgg/t3code/bl
 - `orchestrator_capabilities` lists provider instances and a short catalog. Search supplements it within T3's result limits. `t3_project_list` is filtered to operator-selected roots. `t3_thread_launch` specifies the project, instance, model and approval-required mode. `t3_thread_read` validates identity, mode and run state. The app discards transcript items.
 - `t3_thread_send` uses queue mode for a confirmed follow-up on an idle thread, or steer mode for confirmed active steering. A steer receipt must match the original run. T3 accepts no run ID as a precondition for sending. `t3_thread_interrupt` supplies the exact run ID and omits the broader thread-wide stop flag. An interrupted or cancelled matching terminal state is required before reporting a confirmed native stop.
 - A loopback fixture exercises negotiation, mode headers, session cleanup and redaction. Engine tests inject native replies for launch, steering races, delayed receipts, interruption and recovery. These are contract tests only. No real MCP grant or billable turn was used.
+
+## Collaboration boundary
+
+Scripted and Codex workflows use the same coordinator and accept a single structured response per turn. These modes require a saved local roster with one Chief and at least two teammates. They never dispatch through T3 or reuse a T3 session. Scripted mode supplies fixture responses locally. Codex mode requires explicit confirmation of the configured model for each new run. Neither mode changes the resident’s direct provider configuration.
+
+The separate Codex adapter uses `OPENAI_API_KEY` and an exact `AGENTVILLE_CODEX_MODEL` selection for the OpenAI Responses API. The application accepts model names of the form `gpt-N[.N]-codex` with optional `-mini` or `-max` and an optional date suffix. Local configuration does not establish provider availability. Requests specify JSON output, no tools, no storage request (`store: false`) and up to 4,096 output tokens. The runtime limits each request to 64 KiB and each response to 256 KiB, including up to 32 KiB of answer text. It rejects mismatched model IDs, incomplete responses and tool calls. Each run can incur charges for up to 48 turns over 30 minutes. A 90-second turn deadline or Stop cannot undo a transmitted request.
+
+Workflow records live inside the existing project JSON. No database migration is required. Startup stops interrupted runs and never resends an uncertain turn. Runtime availability is computed locally and excluded from saved projects. A change to a selected Markdown role after saving the brief requires review and a new revision.
+
+Automatic demo memory uses separate project records and deletion fingerprints. The settings view combines the two lists for management. Runtime retrieval selects the appropriate store before ranking and includes relevant manual entries within the same project and owner scope. Credential checks cover collaboration briefs, role instructions, structured responses and memory. They are heuristic and cannot recognize every secret.
+
+The coordinator accepts only the next actor’s allowed action and validates its exact fields. Mail recipients, required contributions, task owners, integrator and reviewer are checked against the run. A replacement board invalidates the previous check. The Chief cannot approve an unchecked or changed result. The reviewer uses a separate resident and turn but shares the workflow model. This is a model assessment of a written deliverable, with no independent execution of tests or external verification.
+
+Locked Rust tests drive the offline exercise and inject synthetic model responses, including denied operations, late replies and stale approvals. No real inference, credentials or paid quota are needed for these checks.

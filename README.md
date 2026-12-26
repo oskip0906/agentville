@@ -1,6 +1,6 @@
-# AgentVille 0.2.0
+# AgentVille 0.3.0
 
-AgentVille is a native Rust desktop workspace for configuring teams around shared projects and objectives. **Town** and **Operations** show the same brief, team, progress, results and controls. Use supervised turns for coding and other work, or run a queue simulation together offline. The desktop app starts offline, opens no network listener and uses no browser, webview, JavaScript or Node.js. The optional T3 Code companion runs separately.
+AgentVille is a native Rust desktop workspace for configuring teams around shared projects and objectives. **Town** and **Operations** show the same brief, team, progress, results and controls. Try team collaboration offline, opt into model-backed written work, run a queue simulation or supervise coding turns through T3. The desktop app starts offline, opens no network listener and uses no browser, webview, JavaScript or Node.js. The optional T3 Code companion runs separately.
 
 ## Open the app
 
@@ -32,10 +32,31 @@ The macOS script builds for the host architecture. It does not notarize or publi
 
 ## Start a team workflow
 
-Open **Team workflow** in Town or Operations. Write a shared objective and context in your own words. Choose a mode, specify success criteria and select the residents who will do the work. The project’s one Chief is always included. Choose at least one teammate. Use **Save brief and team** to create a revision. The header shows the saved objective in both views.
+Open **Team workflow** in Town or Operations. Write a shared objective and context in your own words. Choose a mode, specify success criteria and select the residents who will do the work. The project’s one Chief is always included. Choose at least two teammates for collaboration or at least one for other modes. Use **Save brief and team** to create a revision. The header shows the saved objective in both views.
 
+- **Scripted collaboration** runs a deterministic handoff exercise entirely offline. A successful verdict applies only to the exercise.
+- **Codex collaboration** uses the selected local residents as identities for separate model turns. The team produces a written result from the supplied evidence. One confirmation authorizes a series of potentially billable turns on the displayed model. Saving a brief alone never starts a turn.
 - **Supervised work** accepts free-text criteria for coding, research or other objectives. Select a resident and dispatch tasks directly. The saved brief is included in the live confirmation and prompt. You control each turn and verify the work. A provider reporting a finished turn cannot mark a project complete.
 - **Offline queue simulation** uses two numeric criteria. The workflow tests a final backlog limit. To close the simulation project the Chief also requires the peak backlog to stay within a second limit. Only these targets are evaluated. The objective and context describe the scenario. Prose, role instructions and notes do not run as code or change the calculation. A simulation cannot establish that a real-world goal or coding task was accomplished.
+
+### Try a handoff
+
+1. Select **Team demo · scripted offline** with Ada, Kit and Rue. Set the objective to “Prepare a shift handoff”, supply “The orchard opens on Tuesday” as context and use “Name the owner and opening day” as criteria. Save the brief and select **Start offline demo**.
+2. The Chief calls a meeting and sends mail. Kit sends Rue a private note, gets a linked reply and reads it. **Saved** means the message is stored locally. **Delivered** means the recipient's input included it in a turn that returned an accepted action. **Answered** means a linked reply was saved. The reply has its own delivery status.
+3. Each required teammate contributes before the Chief records a decision. The pod splits the draft and checklist between different owners. With three residents the Chief also takes a task, leaving a separate reviewer. The integrator combines the artifacts. The first scripted check catches a missing owner. The Chief revises the assignments and asks for a fresh check. The sample result names Kit and carries the Tuesday opening day into the checklist handoff. The demo verifies a named owner, a context excerpt of up to 300 characters and a checklist excerpt of up to 600 characters. It does not evaluate arbitrary prose criteria.
+4. For real written work, supply the facts needed to evaluate the criteria, select **Team collaboration · Codex** and save. Use **Review Codex run & cost** to verify the selected identities and model before confirming. The Chief chooses the reviewer, tasks, owners and integrator. A failed check allows one replan. Only a passing review of the current result permits the Chief to close the project. A model verdict can be wrong. Inspect the result before using it.
+
+### Configure optional Codex collaboration
+
+Use a trusted launcher to supply `OPENAI_API_KEY` and set `AGENTVILLE_CODEX_MODEL` to the exact supported Codex model ID for your account. Relaunch the app after changing the configuration. Keep credentials out of commands, briefs, role files and saved notes. An existing T3 login or companion grant does not enable this mode. The app checks configuration locally. It cannot verify entitlement or price before the first request.
+
+Codex collaboration sends written inputs directly to the OpenAI Responses API. Each confirmed run can make up to **48 billable requests** over **30 minutes**, with a 90-second deadline per request and up to 4,096 output tokens requested per turn. There is no currency limit. Oversized packets, unavailable models, mismatched model IDs and invalid responses block the run. Try the offline demo without these settings.
+
+### Review automatic memory
+
+Open **Project settings → Facts and decisions** to inspect, edit, delete or add entries. Workflow turns save project facts and Chief decisions as well as resident-specific notes, with a run and turn reference. Entries marked `demo:` stay in the offline demo, including after an edit. Codex and the demo recall their own automatic entries and can both use relevant manual entries within the selected visibility. Automatic private entries expire after 30 days unless edited. Later turns retrieve relevant project and personal entries within a 600-token allowance, charged conservatively by serialized byte. The separate shared and personal notes used for supervised work stay unchanged. Deleting a memory removes it from future retrieval. Earlier run evidence, transmitted requests and backups can retain copies.
+
+The demo has a separate limit of 500 active records. Manual and Codex entries share 500 slots. If automatic notes will not fit, the turn stops with **Memory full** and saves no partial result. Delete entries from the affected list before starting a new run.
 
 ### Try the lunch rush
 
@@ -47,21 +68,23 @@ Under **Revise brief and team**, lower the peak limit to 2 and save again. The s
 
 ### Runtime and controls
 
-Only the built-in queue simulator runs unattended. It accepts a fixed sequence of planning, calculation and review operations. It has no provider, external tool, permission request or user-question callback. Unknown operations block. CLI and MCP cannot guarantee this isolation, so any selected live resident prevents autonomous start. There is no dispatch or fallback. Use direct controls for supervised work.
+Unattended workflows require local residents. Return each selected resident to the simulator and remove any T3 thread binding before saving a collaboration brief. Choosing the workflow runtime leaves direct work settings unchanged. The queue simulator runs only its fixed calculation. Collaboration accepts a bounded set of written actions. Neither mode grants file edits, tool calls or questions to the user. Missing evidence can block a run. Invalid actions, timeouts and provider failures stop progress without a retry or fallback.
 
-Each run pins the saved revision, selected resident IDs, roles, models and Chief. Review and save again after changing a selected role, provider or Chief. One workflow uses one of the two global turn slots. It reserves its team and advances even when you switch projects. Other residents remain available within capacity. **Stop workflow** preserves direct queues. **Take over** stops the workflow or reopens the simulation project for manual work while retaining the original verdict. **Stop project** also stops direct work and clears queues. Stop before revising an active brief. A new revision starts open. Restarting the app stops interrupted simulations without replay. The latest run and five previous runs retain their briefs and evidence locally.
+A collaboration run lasts at most 30 minutes or 48 turns, including up to three private peer exchanges as space permits. The time and turn limits do not cap charges. The model receives the brief, selected team, current role instructions, relevant memory and the evidence for each turn. Mail goes to its recipient. The user can inspect all run evidence locally. Private mail is excluded from automatic memory. Keep sensitive content out of all inputs, since residents can repeat information in shared output. Stop cancels further work and ignores late replies. Data already sent and charges already incurred cannot be recalled.
+
+Each run pins the saved revision, selected resident IDs, roles, models and Chief. Review and save again after changing a selected role, provider or Chief. One workflow uses one of the two global turn slots. It reserves its team and advances even when you switch projects. Other residents remain available within capacity. **Stop workflow** preserves direct queues. **Take over** stops the workflow or reopens the project for manual work while retaining the original verdict. **Stop project** also stops direct work and clears queues. Stop before revising an active brief. A new revision starts open. Restarting the app stops interrupted workflows without replay. The latest run and five previous runs retain their briefs and evidence locally.
 
 ## Direct work
 
 Select Ada's house, enter an objective and choose **Run now**. Switch to Operations to see the same task. A direct resident simulation lasts eight seconds and produces a local summary. It never runs a model, edits code or executes tools. **Steer** redirects an active simulation. **Queue** saves an item until you select **Start next**. Stop clears the queue. There are two turn slots across projects, at most one live. Unknown outcomes reserve their slot.
 
 - **Project settings** creates additional towns and edits shared notes. Select a resident and expand **Edit agent** for role instructions, private notes, instance and model. Check Chief on a replacement to transfer the role atomically.
-- **Mail** records local messages with human-selected sender labels and read receipts. **Town center** records invitations, busy participants and a human decision. **Office pods** supports two boards per town, up to three members each, with additional boards waiting in order. These actions never prompt a provider.
+- Outside team workflows, **Mail** records local messages with human-selected sender labels and read receipts. **Town center** records invitations, busy participants and a human decision. **Office pods** supports two boards per town, up to three members each, with additional boards waiting in order. These actions never prompt a provider.
 - Use Ctrl/Cmd+K to find residents. Use the arrow keys and Enter in Operations. Pause motion in the header. **Needs you** filters for blocked work, native requests and uncertain results. **Activity** shows recent events. Unsaved drafts stay in memory for this session, scoped to each project, resident or meeting. Runs use saved settings.
 
 ## Optional supervised T3 connection
 
-Choose one transport when starting the app. Both use a running local T3 Code installation. All provider logins, account settings, approvals, questions, output and billing stay in T3. Use an isolated, trusted checkout and verify the project, account and tool permissions before each live confirmation. A live turn can incur charges.
+For supervised work, choose one transport when starting the app. Both use a running local T3 Code installation. For those turns, provider logins, account settings, approvals, questions, output and billing stay in T3. Use an isolated, trusted checkout and verify the project, account and tool permissions before each live confirmation. A live turn can incur charges.
 
 The examples use a Unix shell from the binary directory. On macOS substitute the executable inside the app at `/Applications/AgentVille.app/Contents/MacOS/agentville`. On Windows use `agentville.exe` and a trusted native launcher for any private pipe. The optional `--probe` command explicitly requests discovery and prints project counts on console builds. Normal startup makes no T3 calls.
 
