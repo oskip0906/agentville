@@ -1,3 +1,4 @@
+mod coding;
 pub(crate) mod collaboration;
 mod inspector;
 mod workflows;
@@ -360,7 +361,14 @@ impl App {
                         && (*error || at.elapsed() < Duration::from_secs(3))
                     {
                         let close = ui.small_button("×").clicked();
-                        ui.colored_label(if *error { RUST } else { TEAL }, text);
+                        ui.add(
+                            egui::Label::new(RichText::new(text).color(if *error {
+                                RUST
+                            } else {
+                                TEAL
+                            }))
+                            .wrap(),
+                        );
                         if close {
                             self.notice = None;
                         }
@@ -452,7 +460,7 @@ impl App {
         if !self.review_current(&dialog.command) {
             self.confirmation = None;
             self.notice = Some((
-                "Run settings changed. Review the saved brief again.".into(),
+                "Workflow changed. Review the current brief or proposal again.".into(),
                 Instant::now(),
                 true,
             ));
@@ -461,12 +469,22 @@ impl App {
         let mut ok = false;
         let mut cancel = false;
         let response = egui::Modal::new(egui::Id::new("confirm")).show(ctx, |ui| {
-            ui.set_width(470.);
+            let diff = dialog.command["type"] == "applyCoding";
+            ui.set_width(if diff {
+                (ctx.content_rect().width() - 80.).min(920.)
+            } else {
+                470.
+            });
             heading(ui, &dialog.caption);
             egui::ScrollArea::vertical()
+                .id_salt((&dialog.caption, s(&dialog.command, "id")))
                 .max_height(ctx.content_rect().height() * 0.6)
                 .show(ui, |ui| {
-                    ui.label(&dialog.body);
+                    if diff {
+                        ui.monospace(&dialog.body);
+                    } else {
+                        ui.label(&dialog.body);
+                    }
                 });
             ui.horizontal(|ui| {
                 cancel = ui.button("Cancel").clicked();

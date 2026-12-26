@@ -1,6 +1,6 @@
 # AgentVille 0.3.1
 
-AgentVille is a native Rust desktop workspace for configuring teams around shared projects and objectives. **Town** and **Operations** show the same brief, team, progress, results and controls. Try team collaboration offline, opt into model-backed written work, run a queue simulation or supervise coding turns through T3. The desktop app starts offline, opens no network listener and uses no browser, webview, JavaScript or Node.js. The optional T3 Code companion runs separately.
+AgentVille is a native Rust desktop workspace for configuring teams around shared projects and objectives. **Town** and **Operations** show the same brief, team, progress, results and controls. Try team collaboration offline, opt into model-backed written work or a two-file Python coding team on Linux, run a queue simulation or supervise coding turns through T3. The desktop app starts offline, opens no network listener and uses no browser, webview, JavaScript or Node.js. The optional T3 Code companion runs separately.
 
 ## Open the app
 
@@ -36,6 +36,7 @@ Open **Team workflow** in Town or Operations. Write a shared objective and conte
 
 - **Scripted collaboration** runs a deterministic handoff exercise entirely offline. A successful verdict applies only to the exercise.
 - **Codex collaboration** uses the selected local residents as identities for separate model turns. The team produces a written result from the supplied evidence. One confirmation authorizes a series of potentially billable turns on the displayed model. Saving a brief alone never starts a turn.
+- **Coding team · Python (Linux)** uses Codex with ChatGPT sign-in to propose changes to two programs in a local Git repository. Run explicit checks and review the diff before creating a local branch.
 - **Supervised work** accepts free-text criteria for coding, research or other objectives. Select a resident and dispatch tasks directly. The saved brief is included in the live confirmation and prompt. You control each turn and verify the work. A provider reporting a finished turn cannot mark a project complete.
 - **Offline queue simulation** uses two numeric criteria. The workflow tests a final backlog limit. To close the simulation project the Chief also requires the peak backlog to stay within a second limit. Only these targets are evaluated. The objective and context describe the scenario. Prose, role instructions and notes do not run as code or change the calculation. A simulation cannot establish that a real-world goal or coding task was accomplished.
 
@@ -46,6 +47,24 @@ Open **Team workflow** in Town or Operations. Write a shared objective and conte
 3. Each required teammate contributes before the Chief records a decision. The pod splits the draft and checklist between different owners. With three residents the Chief also takes a task, leaving a separate reviewer. The integrator combines the artifacts. The first scripted check catches a missing owner. The Chief revises the assignments and asks for a fresh check. The sample result names Kit and carries the Tuesday opening day into the checklist handoff. The demo verifies a named owner, a context excerpt of up to 300 characters and a checklist excerpt of up to 600 characters. It does not evaluate arbitrary prose criteria.
 4. For real written work, supply the facts needed to evaluate the criteria, select **Codex · ChatGPT sign-in** or **Codex · OpenAI API key** and save. Set **Turn limit** for this run, then use **Review Codex run & cost** to verify the provider, model, team, brief and exact limit before confirming. The Chief chooses the reviewer, tasks, owners and integrator. A failed check allows one replan. Only a passing review of the current result permits the Chief to close the project. A model verdict can be wrong. Inspect the result before using it.
 
+### Try a Python coding team on Linux
+
+Use 64-bit GNU/Linux (x86_64 or aarch64) with a Debian-style layout, Git on PATH, `/usr/bin/python3` and `/usr/bin/bwrap` (bubblewrap). The host must support user and cgroup namespaces, seccomp and `close_range` with `CLOSE_RANGE_CLOEXEC`. Set up [Codex with ChatGPT sign-in](#configure-optional-codex-collaboration) and check the [sandbox and repository requirements](COMPATIBILITY.md#python-coding-teams). The coding option is unavailable on macOS and Windows.
+
+1. Choose a trusted, ordinary local Git repository. For this example, start with two committed programs named `double.py` and `triple.py` in its root. Each can initially contain just `print(0)`. AgentVille uses the version at `HEAD`. Each file must be standalone and at most 2,048 bytes.
+2. In Town or Operations, open **Team workflow** and select **Coding team · Python (Linux)**. For an existing brief, open **Revise brief and team** first. Use “Fix double.py and triple.py” as the objective, “Each program receives one signed integer argument” as context and “Print twice or three times the input, respectively, with no other output” as the criteria.
+3. Enter the absolute path to the repository, then `double.py` and `triple.py` in the filename fields. Paste these lines into **Checks**.
+
+   ```text
+   python3 double.py 5 => 10
+   python3 triple.py -4 => -12
+   ```
+
+   Give at least one check per file and up to eight in total. Separate the command from its exact single line of expected standard output with a space, `=>`, then another space. A final newline is allowed. Checks run without a shell.
+4. Select the local Chief and exactly three local teammates for two file owners and an independent reviewer. Choose **Save brief and team**. Expand **Repository, files & checks** to verify the saved commit and inputs. Keep the **30** turn default to allow one replan.
+5. Use **Review Codex run & cost**. Authorization sends selected source, checks, outputs and team context to Codex and can consume quota. AgentVille stores work locally. Keep secrets out of the repository inputs and brief. **Stop workflow** ends further turns.
+6. Inspect **Local checks**, including expected and actual output, and expand **Review diff**. Passing examples only establish the tested cases. If the proposal is eligible, **Apply to new branch** opens a separate confirmation. **Create local branch** records the proposal on a new local branch and shows its name. Your checkout stays unchanged. AgentVille never pushes or merges the branch. To reject a proposal, choose **Discard proposal** and confirm.
+
 ### Configure optional Codex collaboration
 
 **Codex · ChatGPT sign-in** uses an existing ChatGPT session in the native Codex CLI **0.180.0** on your trusted PATH. It uses **gpt-6-luna** and your account quota. No API key is needed. AgentVille checks the session only after you authorize a run. It never starts a login, asks for a token or switches providers. Codex manages its own session, including token renewal. A T3 connection alone does not enable this route.
@@ -54,7 +73,7 @@ This option requires the default ChatGPT backend and a compatible Codex configur
 
 **Codex · OpenAI API key** keeps existing API briefs on the OpenAI Responses API. Use a trusted launcher to supply `OPENAI_API_KEY` and set `AGENTVILLE_CODEX_MODEL` to the exact supported Codex model ID for your account. Relaunch after changing those settings. Each turn makes at most one API request with up to 4,096 output tokens requested. Local configuration cannot verify entitlement or price.
 
-Keep credentials out of commands, briefs, role files and saved notes. Both routes share one live slot across projects. Choose **1 to 30 turns** for each run. The default is **20**. Each turn has a 90-second deadline and the whole run has a **30-minute** deadline. There is no currency limit. Stop prevents future turns and cannot undo a request or its charges.
+Keep credentials out of commands, briefs, role files and saved notes. Both routes share one live slot across projects. Choose **1 to 30 turns** for each run. The default is **20** for written work and **30** for coding. Each turn has a 90-second deadline and the whole run has a **30-minute** deadline. There is no currency limit. Stop prevents future turns and cannot undo a request or its charges.
 
 A Chief verdict needs at least the number of selected residents plus seven turns (10 for a team of three). Extra tasks, a replan or peer mail can take more. AgentVille warns when a verdict is impossible and keeps your chosen limit. You can authorize a short run to gather partial evidence. Town and Operations show turns used, the limit and turns remaining. Each dispatch counts immediately, even if the request fails or you stop it. At the limit, a final verdict still counts. Without one, the project stays open and you can inspect the saved evidence. Starting again requires fresh authorization.
 
@@ -76,7 +95,7 @@ Under **Revise brief and team**, lower the peak limit to 2 and save again. The s
 
 ### Runtime and controls
 
-Unattended workflows require local residents. Return each selected resident to the simulator and remove any T3 thread binding before saving a collaboration brief. Choosing the workflow runtime leaves direct work settings unchanged. The queue simulator runs only its fixed calculation. Collaboration accepts a bounded set of written actions. Neither mode grants file edits, tool calls or questions to the user. Missing evidence can block a run. Invalid actions, timeouts and provider failures stop progress without a retry or fallback.
+Unattended workflows require local residents. Return each selected resident to the simulator and remove any T3 thread binding before saving a collaboration brief. Choosing the workflow runtime leaves direct work settings unchanged. The queue simulator runs only its fixed calculation. Collaboration accepts structured actions. Only coding teams run the specified local checks and offer branch creation. Models cannot invoke tools directly or ask the user questions. Missing evidence can block a run. Invalid actions, timeouts and provider failures stop progress without a retry or fallback.
 
 The offline demo retains its 48-turn ceiling for teams of up to 32 residents. Both collaboration modes allow up to three optional private peer exchanges when the run has room for the extra turns. The model receives the brief, selected team, current role instructions, relevant memory and the evidence for each turn. Mail goes to its recipient. The user can inspect all run evidence locally. Private mail is excluded from automatic memory. Keep sensitive content out of all inputs, since residents can repeat information in shared output. Stop cancels further work and ignores late replies. Data already sent and charges already incurred cannot be recalled.
 
