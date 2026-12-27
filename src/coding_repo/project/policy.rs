@@ -114,8 +114,7 @@ pub(crate) fn secret(text: &str) -> bool {
     static BARE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?imx)
         (?:password|passwd|passphrase|pwd|secret|token|authorization|cookie|(?:api|private|secret|access|signing|encryption|account)[_-]?key)
-        [0-9]*(?:[-_](?:prod|production|dev|test|staging|local|qa))?\s*
-        (?::[\x20\t]*(?:typing\.)?Optional\[str\][\x20\t]*)?([:=])\s*([\w+/!@%&=.-]+)\s*(?:$|;|\x23)
+        [0-9]*(?:[-_](?:prod|production|dev|test|staging|local|qa))?\s*([:=])\s*([\w+/!@%&=.-]+)\s*(?:$|;|\x23)
         # Only standalone copies bypass the bare-setting rule above.
         |(?-i:^[\x20\t]*(?:self|this)\.
             (?:token[\x20\t]*=[\x20\t]*token|password[\x20\t]*=[\x20\t]*password)

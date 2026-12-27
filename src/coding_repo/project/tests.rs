@@ -160,7 +160,19 @@ fn constructor_expressions_survive_repository_loading() -> Result<()> {
     let (_dir, root, _) = fixture()?;
     let repo = Path::new(&root);
     fs::create_dir_all(repo.join("src"))?;
-    let python = "class Client:\n    def __init__(self, token, password):\n        self.token = token or None\n        self.password = password if password else ''\n";
+    let python = "import typing
+from typing import Optional
+
+class Client:
+    def __init__(self, token, password):
+        self.token = token or None
+        self.password = password if password else ''
+
+class TypedClient:
+    def __init__(self, token, password):
+        self.token: Optional[str] = token
+        self.password: typing.Optional[str] = password
+";
     let typescript = "class Client {\n    constructor(token, password) {\n        this.token = token ?? null;\n        this.password = password || null;\n    }\n}\n";
     fs::write(repo.join("src/client.py"), python)?;
     fs::write(repo.join("src/client.ts"), typescript)?;

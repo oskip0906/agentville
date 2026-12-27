@@ -1032,6 +1032,25 @@ mod tests {
     }
 
     #[test]
+    fn optional_string_bindings_allow_source_identifiers_but_reject_literals() {
+        for line in [
+            "self.token: Optional[str] = token",
+            "self.password: typing.Optional[str] = password",
+            "token: Optional[str] = settings.token",
+            "token: Optional[str] = DEFAULT_TOKEN",
+        ] {
+            assert!(source_fragment(line, 1024).is_ok(), "{line}");
+        }
+        for line in [
+            "token: Optional[str] = 'private'",
+            "self.password: typing.Optional[str] = \"private\"",
+        ] {
+            assert!(source_fragment(line, 1024).is_err(), "{line}");
+            assert!(diagnostic(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
     fn source_bindings_do_not_exempt_secrets_on_the_same_line() {
         for line in [
             "self.token = token",
@@ -1064,7 +1083,6 @@ mod tests {
             "self.token = token123",
             "other.token = token",
             "token = private[0]",
-            "token: Optional[str] = 'private'",
             "token = tokens[0]  # the password is private",
             "token = tokens[0]\npassword is private",
         ] {
@@ -1076,8 +1094,6 @@ mod tests {
             "self.token = token123",
             "other.token = token",
             "self.token =\ntoken",
-            "token: Optional[str] = 'private'",
-            "token: typing.Optional[str] = private",
         ] {
             assert!(source_fragment(value, 1024).is_err(), "{value}");
         }
