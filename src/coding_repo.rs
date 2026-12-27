@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeMap,
-    env, fs,
+    fs,
     io::{BufRead, BufReader, Read, Seek, Write},
     path::{Component, Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -101,11 +101,8 @@ struct Git {
 
 impl Git {
     fn new() -> Result<Self> {
-        let exe = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-            .filter(|p| p.is_absolute())
-            .map(|p| p.join(format!("git{}", env::consts::EXE_SUFFIX)))
-            .find(|p| p.is_file())
-            .context("Install Git on PATH.")?;
+        let exe = crate::desktop_cli::locate("git")
+            .context("Install Git on PATH and restart AgentVille.")?;
         // Diff staging may contain complete private source files. Restrict
         // access at creation, before the first file or directory is written.
         let mut scratch = tempfile::Builder::new();
@@ -128,10 +125,8 @@ impl Git {
 
     fn command(&self, args: &[&str]) -> Result<Command> {
         ensure!(Instant::now() < self.deadline, "Git timed out.");
-        let mut cmd = Command::new(&self.exe);
-        cmd.current_dir(self.scratch.path())
-            .env_clear()
-            .env("GIT_DIR", &self.dir)
+        let mut cmd = crate::desktop_cli::isolated(&self.exe, self.scratch.path());
+        cmd.env("GIT_DIR", &self.dir)
             .env("GIT_WORK_TREE", self.scratch.path())
             .env("GIT_INDEX_FILE", self.scratch.path().join("index"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -156,14 +151,18 @@ impl Git {
                 "core.logAllRefUpdates=false",
                 "-c",
                 "core.commitGraph=false",
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "core.ignorecase=false",
+                "-c",
+                "core.precomposeunicode=false",
+                "-c",
+                "core.longpaths=true",
             ])
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        #[cfg(windows)]
-        if let Some(system) = env::var_os("SystemRoot") {
-            cmd.env("SystemRoot", system);
-        }
         Ok(cmd)
     }
 
@@ -393,7 +392,10 @@ impl Git {
 
 fn check_optional_file(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(meta) => ensure!(meta.is_file(), UNSAFE),
+        Ok(meta) => {
+            ensure!(meta.is_file(), UNSAFE);
+            check_redirect(&meta)?;
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
         Err(e) => return Err(e.into()),
     }
@@ -403,11 +405,15 @@ fn check_optional_file(path: &Path) -> Result<()> {
 fn check_dir(path: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(path)?;
     ensure!(meta.is_dir(), UNSAFE);
+    check_redirect(&meta)
+}
+
+fn check_redirect(_meta: &fs::Metadata) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         // Junctions and other reparse points can redirect a directory.
-        ensure!(meta.file_attributes() & 0x400 == 0, UNSAFE);
+        ensure!(_meta.file_attributes() & 0x400 == 0, UNSAFE);
     }
     Ok(())
 }
@@ -424,6 +430,8 @@ fn check_storage(path: &Path, budget: &mut usize, depth: usize) -> Result<()> {
             check_storage(&entry.path(), budget, depth + 1)?;
         } else {
             ensure!(kind.is_file(), UNSAFE);
+            #[cfg(windows)]
+            check_redirect(&entry.metadata()?)?;
         }
     }
     Ok(())
@@ -560,7 +568,7 @@ pub(crate) mod tests {
             ])
             .args(args);
         #[cfg(windows)]
-        if let Some(system) = env::var_os("SystemRoot") {
+        if let Some(system) = std::env::var_os("SystemRoot") {
             cmd.env("SystemRoot", system);
         }
         let out = cmd.output().unwrap();

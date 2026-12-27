@@ -11,7 +11,7 @@ pub(super) const SUPPORTED: bool = cfg!(all(
     target_pointer_width = "64",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ));
-const LINUX_ONLY: &str = "Coding teams require 64-bit GNU/Linux (x86_64 or aarch64) with bubblewrap. Choose another workflow on this system.";
+const LINUX_ONLY: &str = "The two-program Python team requires GNU/Linux with bubblewrap. Choose Repository team to check Python with Docker.";
 const PRIVACY: &str = "Codex receives the selected source files, checks and outputs. AgentVille stores work locally. Keep secrets out of all files and inputs.";
 
 pub(super) fn selected(b: &Value) -> bool {
@@ -25,7 +25,10 @@ pub(super) fn repository(b: &Value) -> bool {
 pub(super) fn request(c: &Value) -> Value {
     if c["kind"] == "repository" {
         let mut draft = json!({"kind":"repository", "root":c["root"], "checks":c["checks"], "locks":c["locks"], "deps":c["deps"]});
-        if c["exclude"].is_array() {
+        if c["runner"] == "docker" {
+            draft["runner"] = json!("docker");
+            draft["image"] = c["image"].clone();
+        } else if c["exclude"].is_array() {
             draft["exclude"] = c["exclude"].clone();
         }
         draft
@@ -38,7 +41,7 @@ pub(super) fn request(c: &Value) -> Value {
 }
 
 pub(super) fn requirements(ui: &mut Ui, repository: bool) {
-    if !SUPPORTED {
+    if !SUPPORTED && !repository {
         ui.colored_label(RUST, LINUX_ONLY);
         return;
     }
@@ -46,11 +49,14 @@ pub(super) fn requirements(ui: &mut Ui, repository: bool) {
         ui,
         "Uses Codex with ChatGPT sign-in. Allow 30 turns for one replan.",
     );
+    if repository {
+        small(
+            ui,
+            "Use a local Git checkout. Save to verify HEAD, check isolation and review protected files.",
+        );
+        return;
+    }
     ui.collapsing("Linux & Git requirements", |ui| {
-        if repository {
-            small(ui, "Use 64-bit GNU/Linux (x86_64 or aarch64), Git, system Python 3, bubblewrap and a systemd user session with memory, swap and task controls. Save to verify the commit and review effective file locks. Checks run offline against read-only files with separate scratch space.");
-            return;
-        }
         small(ui, "64-bit GNU/Linux (x86_64 or aarch64), Debian layout, Git on PATH, /usr/bin/python3 and /usr/bin/bwrap. Requires user and cgroup namespaces, seccomp, close_range with CLOEXEC, and bubblewrap with --disable-userns and --assert-userns-disabled.");
         small(ui, "Use a plain local repository without linked worktrees, config includes, filters or alternate object stores. Avoid secret or test filenames. Only standard CPython is available, with some extensions omitted.");
     });
@@ -80,7 +86,7 @@ pub(super) fn editor(ui: &mut Ui, c: &mut Value, picker: &mut Option<FolderPicke
 }
 
 pub(super) fn validate(f: &Value, teammates: usize) -> Result<(), String> {
-    if !SUPPORTED {
+    if !SUPPORTED && !repository(f) {
         return Err(LINUX_ONLY.into());
     }
     if f["mode"] != "chatgpt" {
@@ -163,8 +169,13 @@ pub(super) fn consent(b: &Value) -> String {
         return String::new();
     }
     if repository(b) {
+        let isolation = if b["coding"]["runner"] == "docker" {
+            "Checks run offline in the selected local Docker image. Code can read the image and expose its contents in output. Only use a trusted image without secrets."
+        } else {
+            "Checks run proposed code locally in an offline bubblewrap sandbox. Mounted dependencies can be read and executed. Their contents could appear in output. Keep secrets out."
+        };
         return format!(
-            "\n\n{} Checks run proposed code locally in an offline bubblewrap sandbox. Mounted dependencies can be read and executed. Their contents could appear in output. Keep secrets out. Review the diff separately before creating a local branch. Your checkout stays unchanged. Nothing is pushed or merged.\n\n{}",
+            "\n\n{} {isolation} Review the diff separately before creating a local branch. Your checkout stays unchanged. Nothing is pushed or merged.\n\n{}",
             repository::PRIVACY,
             scope(&b["coding"])
         );
@@ -272,7 +283,11 @@ pub(super) fn evidence(ui: &mut Ui, run: &Value) {
 pub(super) fn action(run: &Value, kind: &str) -> Option<Value> {
     let c = &run["coding"];
     let allowed = match kind {
-        "applyCoding" => SUPPORTED && c["canApply"] == true && !s(c, "diff").is_empty(),
+        "applyCoding" => {
+            (SUPPORTED || repository(&run["brief"]))
+                && c["canApply"] == true
+                && !s(c, "diff").is_empty()
+        }
         "discardCoding" => c["canDiscard"] == true,
         _ => false,
     };
@@ -291,7 +306,7 @@ impl App {
             return;
         }
         let c = &run["coding"];
-        if !SUPPORTED && c["canApply"] == true {
+        if !SUPPORTED && !repository(&run["brief"]) && c["canApply"] == true {
             ui.colored_label(RUST, LINUX_ONLY);
         }
         if let Some(command) = action(run, "applyCoding")

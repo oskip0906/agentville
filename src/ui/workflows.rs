@@ -166,6 +166,8 @@ fn start_command(p: &Value, dirty: bool, turns: &str) -> Result<Value, String> {
             if s(spec, "base").is_empty()
                 || !spec["fileCount"].is_u64()
                 || !spec["locked"].is_array()
+                || spec["runner"] == "docker"
+                    && !crate::project_runner::docker::valid_id(s(spec, "imageId"))
                 || rows(spec, "locked").iter().any(|path| !path.is_string())
             {
                 return Err(
@@ -581,7 +583,7 @@ impl App {
                 ),
             }
         }
-        if coding::SUPPORTED && coding::selected(&f) {
+        if coding::repository(&f) || coding::SUPPORTED && coding::selected(&f) {
             coding::editor(ui, &mut f["coding"], &mut self.picker);
         }
         title(ui, "Team");
@@ -709,7 +711,11 @@ mod tests {
     fn app_for_render(p: &Value) -> (App, std::sync::mpsc::Receiver<Message>) {
         let (tx, commands) = std::sync::mpsc::channel();
         let (_, rx) = std::sync::mpsc::channel();
-        let mut app = App::with_backend(Backend { tx, rx });
+        let mut app = App::with_backend(Backend {
+            tx,
+            rx,
+            closed: None,
+        });
         app.state = Arc::new(json!({"project":p}));
         (app, commands)
     }

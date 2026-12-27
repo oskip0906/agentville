@@ -50,13 +50,16 @@ pub fn snapshot(b: &Value) -> Result<(Value, Pinned)> {
 }
 
 fn resolve(b: &Value, detect: bool) -> Result<(Value, Pinned)> {
-    ensure!(cfg!(target_os = "linux"), "Repository teams require Linux.");
     ensure!(
         b["mode"] == "chatgpt" && (4..=5).contains(&rows(b, "members").len()),
         "Choose ChatGPT, a Chief, a reviewer and two or three owners."
     );
-    project_runner::available()?;
     let spec = &b["coding"];
+    let docker = spec["runner"] == "docker";
+    ensure!(
+        docker || spec.get("runner").is_none() && cfg!(target_os = "linux"),
+        "Select local Docker for repository checks and save the brief again."
+    );
     let root = s(spec, "root");
     screen(root, 4096)?;
     ensure!(
@@ -111,6 +114,23 @@ fn resolve(b: &Value, detect: bool) -> Result<(Value, Pinned)> {
     if assets.len() > 0 {
         resolved["opaqueCount"] = json!(assets.len());
     }
+    if docker {
+        ensure!(
+            deps.is_empty() && spec.get("detected").is_none() && spec.get("exclude").is_none(),
+            "Docker cannot mount dependencies. Remove host mappings and use an image with offline dependencies."
+        );
+        let name = s(spec, "image");
+        let expected = spec
+            .get("imageId")
+            .map(|value| value.as_str().context("Invalid Docker image ID."))
+            .transpose()?;
+        let id = project_runner::docker::probe(name, expected, commands)?;
+        resolved["runner"] = json!("docker");
+        resolved["image"] = json!(name);
+        resolved["imageId"] = json!(id);
+        return Ok((resolved, Pinned { files, assets }));
+    }
+    project_runner::available()?;
     if detect {
         let excluded: Vec<String> = spec
             .get("exclude")
@@ -151,6 +171,12 @@ fn resolve(b: &Value, detect: bool) -> Result<(Value, Pinned)> {
 }
 
 pub fn pinned(b: &Value) -> Result<Pinned> {
+    if b["coding"]["runner"] == "docker" {
+        ensure!(
+            project_runner::docker::valid_id(s(&b["coding"], "imageId")),
+            "Missing Docker image approval. Save the brief and review it again."
+        );
+    }
     // Old briefs authorize only their manual mappings until explicitly saved again.
     let (spec, files) = resolve(b, b["coding"].get("detected").is_some())?;
     if spec["detected"] != b["coding"]["detected"] {
@@ -215,20 +241,32 @@ pub(super) fn rules(spec: &Value, base: &Files) -> Result<String> {
         let value = arg.split_once('=').map_or(arg.as_str(), |(_, value)| value);
         let selector = value.split_once("::").map_or(value, |(path, _)| path);
         for path in std::iter::once(arg.as_str()).chain((selector != arg).then_some(selector)) {
-            let mut normalized = std::path::PathBuf::new();
-            for part in Path::new("/work").join(path).components() {
-                if part == std::path::Component::ParentDir {
-                    normalized.pop();
-                } else {
-                    normalized.push(part);
+            // The command always runs on Linux, even on Windows hosts.
+            let mut parts = if path.starts_with('/') {
+                vec![]
+            } else {
+                vec!["work"]
+            };
+            for part in path.split('/') {
+                match part {
+                    "" | "." => (),
+                    ".." => {
+                        parts.pop();
+                    }
+                    _ => parts.push(part),
                 }
             }
-            let Some(file) = normalized.strip_prefix("/work").ok().and_then(Path::to_str) else {
+            if parts.first() != Some(&"work") {
                 continue;
-            };
-            if base.contains_key(file) && !user.lines().any(|l| l.strip_prefix('!') == Some(file)) {
+            }
+            let file = parts[1..].join("/");
+            if base.contains_key(&file)
+                && !user
+                    .lines()
+                    .any(|l| l.strip_prefix('!') == Some(file.as_str()))
+            {
                 rules.push('\n');
-                rules.push_str(file);
+                rules.push_str(&file);
             }
         }
     }

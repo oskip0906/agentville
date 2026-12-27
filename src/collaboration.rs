@@ -70,7 +70,11 @@ impl LiveRun {
         );
         let repository = if repository::enabled(&p["workflow"]) {
             let files = repository::pinned(&p["brief"])?;
-            crate::project_runner::check_folders(&repository::dependencies(&p["brief"]["coding"]))?;
+            if p["brief"]["coding"]["runner"] != "docker" {
+                crate::project_runner::check_folders(&repository::dependencies(
+                    &p["brief"]["coding"],
+                ))?;
+            }
             Some(files)
         } else {
             None

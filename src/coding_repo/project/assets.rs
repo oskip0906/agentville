@@ -1,6 +1,7 @@
 //! Only object references survive a snapshot. Read bodies from the local object
 //! store into bounded buffers, never from the checkout or a Git filter.
 use super::*;
+use sha2::{Digest, Sha256};
 use std::io::{BufReader, Read};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -14,6 +15,8 @@ pub(super) struct Blob {
 pub struct Assets {
     root: String,
     blobs: BTreeMap<String, Blob>,
+    executable: BTreeSet<String>,
+    digests: BTreeMap<String, [u8; 32]>,
 }
 
 fn batch(
@@ -61,6 +64,10 @@ impl Assets {
         const OVERLAP: usize = 512;
         let mut buf = vec![0; MAX_FILE + OVERLAP];
         batch(git, blobs, |path, blob, body| {
+            if blob.executable {
+                assets.executable.insert(path.into());
+            }
+            let mut digest = Sha256::new();
             let mut remaining = blob.size;
             let mut keep = 0;
             loop {
@@ -80,6 +87,7 @@ impl Assets {
                     !policy::asset_secret(part),
                     "Possible credential in {path}. Remove secrets before review."
                 );
+                digest.update(&buf[keep..keep + n]);
                 remaining -= n;
                 if remaining == 0 {
                     break;
@@ -89,6 +97,7 @@ impl Assets {
                 buf.copy_within(end - keep..end, 0);
             }
             assets.blobs.insert(path.into(), blob.clone());
+            assets.digests.insert(path.into(), digest.finalize().into());
             Ok(())
         })?;
         assets.validate(&text)?;
@@ -124,6 +133,56 @@ impl Assets {
                 + text.values().map(String::len).sum::<usize>(),
         )?;
         policy::paths(text, self)
+    }
+
+    // Binary-safe stream for the fixed container importer. No tar paths,
+    // symlinks, host metadata or Git configuration cross this boundary.
+    pub fn write_snapshot(
+        &self,
+        text: &Map,
+        out: &mut (impl Write + Send),
+        check: impl Fn() -> Result<()> + Sync,
+    ) -> Result<()> {
+        self.validate(text)?;
+        validate(text)?;
+        let header = |out: &mut dyn Write, path: &str, size: usize| -> Result<()> {
+            check()?;
+            writeln!(
+                out,
+                "{}",
+                serde_json::json!([path, size, self.executable.contains(path)])
+            )?;
+            Ok(())
+        };
+        for (path, body) in text {
+            header(out, path, body.len())?;
+            out.write_all(body.as_bytes())?;
+        }
+        if !self.blobs.is_empty() {
+            check()?;
+            let git = Git::open_repo(&self.root, None)?;
+            let mut buf = vec![0; 65536];
+            batch(&git, &self.blobs, |path, blob, body| {
+                header(out, path, blob.size)?;
+                let mut digest = Sha256::new();
+                loop {
+                    check()?;
+                    let n = body.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    digest.update(&buf[..n]);
+                    out.write_all(&buf[..n])?;
+                }
+                ensure!(
+                    self.digests[path] == <[u8; 32]>::from(digest.finalize()),
+                    "Opaque file changed. Save and review again."
+                );
+                Ok(())
+            })?;
+        }
+        out.write_all(b"[]\n")?;
+        Ok(())
     }
 
     #[cfg(all(

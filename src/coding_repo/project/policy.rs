@@ -76,6 +76,7 @@ pub(super) fn path_ok(path: &str) -> Result<()> {
                 && !part.ends_with(['.', ' '])
                 && !part.starts_with(' ')
                 && !matches!(stem, "aux" | "nul" | "prn" | "con" | "conin$" | "conout$")
+                && !matches!(stem, "com¹" | "com²" | "com³" | "lpt¹" | "lpt²" | "lpt³")
                 && !(stem.len() == 4
                     && stem.ends_with(|c: char| c.is_ascii_digit())
                     && (stem.starts_with("com") || stem.starts_with("lpt")))

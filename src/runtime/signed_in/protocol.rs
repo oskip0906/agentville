@@ -149,11 +149,26 @@ fn start_id(turn: &Value) -> Result<&str> {
     Ok(turn_id)
 }
 
+// Windows canonicalization can add a verbatim drive prefix. Only allow the
+// same absolute drive path with that prefix added or removed, never a suffix.
+fn same_directory(actual: &Value, expected: &str) -> bool {
+    #[cfg(windows)]
+    if let Some(actual) = actual.as_str() {
+        fn plain(path: &str) -> &str {
+            path.strip_prefix(r"\\?\")
+                .filter(|v| v.as_bytes().get(1..3) == Some(b":\\"))
+                .unwrap_or(path)
+        }
+        return plain(actual) == plain(expected);
+    }
+    actual == expected
+}
+
 fn settings(v: &Value, cwd: &str, sandbox: &str) -> Result<()> {
     ensure!(
         v["model"] == MODEL
             && v["modelProvider"] == PROVIDER
-            && v["cwd"] == cwd
+            && same_directory(&v["cwd"], cwd)
             && v["approvalPolicy"] == "never"
             && v[sandbox] == json!({"type":"readOnly","networkAccess":false}),
         INVALID
@@ -291,7 +306,7 @@ impl Rpc<'_> {
             init["userAgent"]
                 .as_str()
                 .is_some_and(|s| s.starts_with("agentville/0.180.0 "))
-                && init["codexHome"] == home.to_str().context(CONFIG)?,
+                && same_directory(&init["codexHome"], home.to_str().context(CONFIG)?),
             VERSION_ERROR
         );
         self.send(json!({"method":"initialized","params":{}}))?;
@@ -337,7 +352,7 @@ impl Rpc<'_> {
                 && thread["model"] == MODEL
                 && thread["modelProvider"] == PROVIDER
                 && thread["cliVersion"] == VERSION
-                && thread["cwd"] == cwd
+                && same_directory(&thread["cwd"], cwd)
                 && thread["environments"] == json!([])
                 && thread["turns"] == json!([])
                 && thread["path"].is_null()

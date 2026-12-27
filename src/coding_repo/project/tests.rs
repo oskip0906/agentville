@@ -168,6 +168,7 @@ fn rejects_unsafe_paths_credentials_and_ambiguous_trees() -> Result<()> {
         "keys/id_rsa",
         "foo/.env.local",
         "ops/credentials.json",
+        "build/COM¹.txt",
         "key.pem",
         ".gitmodules",
         ".gitattributes",
