@@ -150,6 +150,17 @@ mod stub_cli {
     }
 
     #[test]
+    fn docker_29_accepts_empty_config_but_rejects_declared_volumes() -> Result<()> {
+        with_stub(|| {
+            let id = probe("agentville:local", None, "python3 check.py")?;
+            assert!(valid_id(&id));
+            let error = probe("test:volume", None, "python3 check.py").unwrap_err();
+            assert_eq!(error.to_string(), IMAGE);
+            Ok(())
+        })
+    }
+
+    #[test]
     fn probe_rejects_retagging_and_missing_tools() -> Result<()> {
         with_stub(|| {
             let id = probe("test:v1", None, "python3 check.py")?;

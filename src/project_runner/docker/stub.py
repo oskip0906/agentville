@@ -14,7 +14,14 @@ cid = 'b' * 64
 if op == 'version':
     print('linux')
 elif op == 'image':
-    print(image, 'linux plain')
+    assert flags[:2] == ['inspect', '--format']
+    template, name = flags[2:]
+    config = {'Volumes': {'/data': {}}} if name == 'test:volume' else {}
+    # Docker 29 evaluates the raw inspect map with missingkey=error.
+    if '.Config.Volumes' in template and 'Volumes' not in config:
+        sys.exit('map has no entry for key "Volumes"')
+    assert '{{if index .Config "Volumes"}}volumes{{else}}plain{{end}}' in template
+    print(image, 'linux', 'volumes' if config.get('Volumes') else 'plain')
 elif op == 'create':
     assert {'--pull=never', '--read-only', '--network=none', '--user=65534:65534',
             '--cap-drop=ALL', '--security-opt=no-new-privileges', '--no-healthcheck',
