@@ -549,7 +549,7 @@ fn source_identifiers_survive_browsing_edits_and_check_output() -> Result<()> {
             ("src/math.py", "def double(x):\n    return x + 0\n"),
             (
                 "src/lexer.py",
-                "def scan(items):\n    token = next_token(items)\n    return token\n",
+                "def scan(self, items):\n    token: Optional[str] = None\n    token = next_token(items)\n    self.token = token\n    return token\n",
             ),
             ("src/parser.rs", "struct Parser {\n    token: Token,\n}\n"),
             ("tests/test_math.py", "pass\n"),
@@ -566,7 +566,7 @@ fn source_identifiers_survive_browsing_edits_and_check_output() -> Result<()> {
         {"kind":"read","query":"src/lexer.py","start":1},
         {"kind":"read","query":"src/parser.rs","start":1},
         {"kind":"search","query":"token = next_token(items)","start":1},
-        {"kind":"search","query":"token: Token","start":1}
+        {"kind":"search","query":"self.token = token","start":1}
     ]});
     e.reply(plan, Ok(signed_in_reply(inspect)))?;
     let plan = turn(&mut e)?;
@@ -589,7 +589,39 @@ fn source_identifiers_survive_browsing_edits_and_check_output() -> Result<()> {
     let result = &request(&job)["input"]["pod"]["tasks"][0]["results"][0];
     assert_eq!(result["exit"], 0);
     assert!(s(result, "actual").contains("token = next_token(iter(items))"));
+    assert!(!s(result, "actual").contains("self.token = token"));
+    assert!(!s(result, "actual").contains("Optional[str]"));
     Ok(())
+}
+
+#[test]
+#[ignore = "requires Linux repository sandbox and Python"]
+fn python_sibling_import_and_index_traceback_replan_before_export() -> Result<()> {
+    const SIBLINGS: Suite = Suite {
+        files: &[
+            (
+                "src/math.py",
+                "def double(x):\n    value = x + 0\n    return value\n",
+            ),
+            ("src/helpers.py", "def twice(x):\n    return x * 2\n"),
+            PYTHON.files[1],
+            PYTHON.files[2],
+        ],
+        ..PYTHON
+    };
+    exercise(
+        &SIBLINGS,
+        false,
+        Some((
+            "x\n    from helpers import twice\n    value = twice(x)",
+            "No module named 'helpers'",
+        )),
+    )?;
+    exercise(
+        &SIBLINGS,
+        false,
+        Some(("x\n    tokens = []\n    token = tokens[0]", "IndexError")),
+    )
 }
 
 #[test]

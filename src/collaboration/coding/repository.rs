@@ -289,7 +289,7 @@ pub fn submit(w: &mut Value, r: &Value, base: &Pinned) -> Result<&'static str> {
             base.assets.size(path).is_none(),
             "Cannot change opaque file: {path}."
         );
-        project::check_edit(&files, path, &locks)?;
+        project::check_edit(&base.files, path, &locks)?;
     }
     let finish = r["finish"]
         .as_bool()
@@ -323,7 +323,7 @@ pub fn submit(w: &mut Value, r: &Value, base: &Pinned) -> Result<&'static str> {
             }
             _ => anyhow::bail!(ReplyIssue("Invalid edit.")),
         };
-        project::edit(&mut files, path, body, &locks)?;
+        project::edit(&base.files, &mut files, path, body, &locks)?;
         if base.files.get(path) == files.get(path) {
             if let Some(map) = changes.as_object_mut() {
                 map.remove(path);
@@ -695,6 +695,22 @@ pub(super) fn diagnostic(actual: &str) -> Result<String> {
         !project::secret(actual) && !actual.contains("PRIVATE KEY-----"),
         "Sensitive check output withheld."
     );
+    // Withhold only standalone bindings echoed in tracebacks. Lines with
+    // comments or extra statements must pass the full prose screen.
+    static ECHOED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?mx)
+            ^[\x20\t]*(?:
+                (?:self|this)\.(?:token[\x20\t]*=[\x20\t]*token|password[\x20\t]*=[\x20\t]*password)
+              | token[\x20\t]*=[\x20\t]*tokens\[(?:[0-9]+|[a-zA-Z_]\w*)\]
+              | token[\x20\t]*:[\x20\t]*(?:typing\.)?Optional\[str\][\x20\t]*=[\x20\t]*None
+            )[\x20\t]*(?:;[\x20\t]*)?(\r?)$
+        ",
+        )
+        .unwrap()
+    });
+    let actual = ECHOED.replace_all(actual, "[source binding withheld]$1");
+    let actual = actual.as_ref();
     // Diagnostics can mix echoed code and prose. Keep the stricter prose
     // screen for the remainder, including any values inside function calls.
     static CODE_BINDING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -762,14 +778,19 @@ fn dependency_error<'a>(
             // fixed by an owner during the normal review and replan cycle.
             if let Some((_, module)) = line.split_once(": No module named ") {
                 let module = module.trim_start_matches(['\'', '"']);
-                let root = module
-                    .split(['.', '\'', '"', ' '])
-                    .next()
-                    .unwrap_or_default();
+                let import = module.split(['\'', '"', ' ']).next().unwrap_or_default();
+                let root = import.split('.').next().unwrap_or_default();
                 let package = format!("{root}/");
+                // A bare sibling import may need a package prefix. Match a
+                // complete module or package name in the combined tree.
+                let sibling = format!("/{root}.py");
+                let init = format!("/{root}/__init__.py");
                 if !root.is_empty()
                     && !files.contains_key(&format!("{root}.py"))
-                    && !files.keys().any(|p| p.starts_with(&package))
+                    && !files.keys().any(|p| {
+                        p.starts_with(&package)
+                            || (import == root && (p.ends_with(&sibling) || p.ends_with(&init)))
+                    })
                 {
                     return Some(format!("Missing Python module {}. {PYTHON}", name(module)));
                 }
@@ -935,8 +956,108 @@ mod tests {
     }
 
     #[test]
+    fn repeated_edits_use_committed_inline_locks_and_keep_review_warnings() -> Result<()> {
+        let base = Pinned {
+            files: Files::from([
+                ("src/lib.rs".into(), "pub fn f() {}".into()),
+                ("src/original.rs".into(), "#[test] fn original() {}".into()),
+            ]),
+            assets: Default::default(),
+        };
+        let mut w = json!({"actor":"a","pod":{"tasks":[{"agent":"a"}]},"brief":{"coding":{"checks":"cargo test","locks":""}}});
+        let work =
+            |edits| json!({"action":"work","artifact":"Update","edits":edits,"finish":false});
+        let rename =
+            |before, after| json!({"op":"edit","path":"src/lib.rs","before":before,"after":after});
+        submit(
+            &mut w,
+            &work(json!([
+                rename("pub fn f() {}", "pub fn f() {}\n#[test] fn first() {}"),
+                rename("first", "second")
+            ])),
+            &base,
+        )?;
+        submit(&mut w, &work(json!([rename("second", "third")])), &base)?;
+        let patch = project::diff(&base.files, &integrated(&w, &base)?, "")?;
+        assert!(patch.contains("TEST/CONFIG CHANGE: src/lib.rs"));
+        assert!(patch.contains("#[test] fn third()"));
+        let saved = w.clone();
+        let forbidden = work(json!([
+            rename("missing", "unmatched"),
+            {"op":"delete","path":"src/original.rs","before":"","after":""}
+        ]));
+        assert!(
+            submit(&mut w, &forbidden, &base)
+                .unwrap_err()
+                .to_string()
+                .contains("Locked project file")
+        );
+        assert_eq!(w, saved);
+        Ok(())
+    }
+
+    #[test]
+    fn constructor_and_traceback_exemptions_require_standalone_lines() {
+        // Source keeps its existing bare-value delimiters. Diagnostics
+        // also screen unlabelled prose after a binding.
+        for binding in ["self.token = token", "this.password = password"] {
+            for suffix in [" # payload", "; payload", "; // payload", ";# payload"] {
+                let line = format!("    {binding}{suffix}\n");
+                assert!(source_fragment(&line, 1024).is_err(), "{line}");
+            }
+        }
+        for binding in [
+            "self.token = token",
+            "this.password = password",
+            "token = tokens[x]",
+            "token: Optional[str] = None",
+        ] {
+            let standalone = format!("\t{binding} ; \t\r\n");
+            assert!(source_fragment(&standalone, 1024).is_ok());
+            assert_eq!(
+                diagnostic(&standalone).unwrap(),
+                "[source binding withheld]\r\n"
+            );
+            for suffix in [
+                " # payload",
+                "; payload",
+                "; // payload",
+                " // payload",
+                " payload",
+            ] {
+                let line = format!("    {binding}{suffix}\n");
+                assert!(diagnostic(&line).is_err(), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn optional_string_bindings_allow_source_identifiers_but_reject_literals() {
+        for line in [
+            "self.token: Optional[str] = token",
+            "self.password: typing.Optional[str] = password",
+            "token: Optional[str] = settings.token",
+            "token: Optional[str] = DEFAULT_TOKEN",
+        ] {
+            assert!(source_fragment(line, 1024).is_ok(), "{line}");
+        }
+        for line in [
+            "token: Optional[str] = 'private'",
+            "self.password: typing.Optional[str] = \"private\"",
+        ] {
+            assert!(source_fragment(line, 1024).is_err(), "{line}");
+            assert!(diagnostic(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
     fn source_bindings_do_not_exempt_secrets_on_the_same_line() {
         for line in [
+            "self.token = token",
+            "this.password = password;",
+            "token = tokens[0]",
+            "token = tokens[x]",
+            "token: Optional[str] = None",
             "token: Token",
             "token = next_token(items)",
             "def login(user: str, password: str):",
@@ -955,13 +1076,49 @@ mod tests {
             }
         }
         assert!(diagnostic("token = next_token(items) the password is private").is_err());
+        for value in [
+            "token = token",
+            "self.token = private",
+            "self.token = 'token'",
+            "self.token = token123",
+            "other.token = token",
+            "token = private[0]",
+            "token = tokens[0]  # the password is private",
+            "token = tokens[0]\npassword is private",
+        ] {
+            assert!(diagnostic(value).is_err(), "{value}");
+        }
+        for value in [
+            "token = token",
+            "self.token = private",
+            "self.token = token123",
+            "other.token = token",
+            "self.token =\ntoken",
+        ] {
+            assert!(source_fragment(value, 1024).is_err(), "{value}");
+        }
+        let trace = diagnostic("Traceback\n    token = tokens[index]\nIndexError").unwrap();
+        assert!(trace.contains("IndexError") && !trace.contains("index"));
     }
 
     #[test]
     fn distinguishes_relative_imports_from_missing_packages() {
-        let files = Files::from([("src/math.py".into(), String::new())]);
+        let files = Files::from([
+            ("src/helpers.py".into(), String::new()),
+            ("src/sub/tools/__init__.py".into(), String::new()),
+            ("src/absent_pkg.py.txt".into(), String::new()),
+        ]);
         for (diagnostic, external) in [
             ("ModuleNotFoundError: No module named 'src.helpers'", false),
+            ("ModuleNotFoundError: No module named 'helpers'", false),
+            ("ModuleNotFoundError: No module named 'tools'", false),
+            ("ModuleNotFoundError: No module named 'helper'", true),
+            ("ModuleNotFoundError: No module named 'helpers_extra'", true),
+            ("ModuleNotFoundError: No module named 'Helpers'", true),
+            (
+                "ModuleNotFoundError: No module named 'helpers'\nModuleNotFoundError: No module named 'missing'",
+                true,
+            ),
             ("Error: Cannot find module '../helpers'", false),
             (
                 "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/work/lib/foo.js'",
