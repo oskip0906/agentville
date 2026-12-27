@@ -634,7 +634,11 @@ mod tests {
     fn native_views_render_without_dispatching_and_live_actions_wait_for_consent() {
         let (tx, commands) = std::sync::mpsc::channel();
         let (updates, rx) = std::sync::mpsc::channel();
-        let mut app = App::with_backend(Backend { tx, rx });
+        let mut app = App::with_backend(Backend {
+            tx,
+            rx,
+            closed: None,
+        });
         let tmp = tempfile::tempdir().unwrap();
         let engine = crate::Engine::open(
             crate::Store::open(&tmp.path().join("data")).unwrap(),

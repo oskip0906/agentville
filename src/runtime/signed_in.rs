@@ -78,11 +78,7 @@ impl Host {
             None => env::home_dir().context(CONFIG)?.join(".codex"),
         };
         ensure!(home.is_absolute(), CONFIG);
-        let executable = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-            .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join(format!("codex{}", env::consts::EXE_SUFFIX)))
-            .find(|path| path.is_file())
-            .context(INSTALL)?;
+        let executable = crate::desktop_cli::locate("codex").context(INSTALL)?;
         Ok(Self {
             executable,
             home: home.canonicalize().context(ACCOUNT)?,
@@ -103,10 +99,8 @@ impl Host {
     }
 
     fn isolated_command(&self, cwd: &Path) -> Result<Command> {
-        let mut cmd = Command::new(&self.executable);
-        cmd.current_dir(cwd)
-            .env_clear()
-            .env("CODEX_HOME", &self.home)
+        let mut cmd = crate::desktop_cli::isolated(&self.executable, cwd);
+        cmd.env("CODEX_HOME", &self.home)
             .env("CODEX_SQLITE_HOME", cwd)
             .env("CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED", "1")
             .env("HOME", cwd)
@@ -116,12 +110,16 @@ impl Host {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
-            cmd.env("PATH", "/usr/bin:/bin").process_group(0);
+            let path = if cfg!(target_os = "macos") {
+                "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"
+            } else {
+                "/usr/bin:/bin"
+            };
+            cmd.env("PATH", path).process_group(0);
         }
         #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000).env("USERPROFILE", cwd);
+            cmd.env("USERPROFILE", cwd);
             for key in ["SystemRoot", "ProgramData"] {
                 cmd.env(key, env::var_os(key).context(CONFIG)?);
             }

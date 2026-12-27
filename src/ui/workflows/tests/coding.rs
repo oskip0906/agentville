@@ -242,7 +242,7 @@ fn repository_brief_validates_the_team_and_multiline_fields() {
         })
     );
     if !crate::ui::coding::SUPPORTED {
-        assert!(validate(&p, b).unwrap_err().contains("Linux"));
+        assert!(validate(&p, b).is_err());
         return;
     }
     validate(&p, b).unwrap();
@@ -575,4 +575,58 @@ fn remembered_dependencies_still_require_a_fresh_cost_review() {
         }
         assert!(commands.try_recv().is_err());
     }
+}
+
+#[test]
+fn portable_review_names_the_image_and_rejects_stale_or_mixed_scope() {
+    let mut p = repository();
+    let spec = &mut p["brief"]["coding"];
+    spec["root"] = json!(if cfg!(windows) {
+        r"C:\My Project"
+    } else {
+        "/Users/me/My Project"
+    });
+    spec["runner"] = json!("docker");
+    spec["image"] = json!("local/checks:v1");
+    let id = format!("sha256:{}", "a".repeat(64));
+    spec["imageId"] = json!(id);
+    spec["deps"] = json!("");
+    let draft = crate::ui::coding::request(spec);
+    assert!(draft.get("imageId").is_none());
+    assert_eq!(draft["image"], spec["image"]);
+    assert_eq!(draft["runner"], "docker");
+    let cmd = start_command(&p, false, "30").unwrap();
+    for operations in [true, false] {
+        let (mut app, commands) = app_for_render(&p);
+        app.operations = operations;
+        app.selected = "workflow".into();
+        app.start_saved(&p, cmd.clone());
+        let dialog = app.confirmation.as_ref().unwrap();
+        for text in [
+            "local/checks:v1",
+            &id,
+            "no network or host mounts",
+            "Locked files · 2",
+        ] {
+            assert!(dialog.body.contains(text), "{text}");
+        }
+        assert!(!dialog.body.contains("bubblewrap"));
+        assert!(dialog.dependency_trust.is_none());
+        assert!(commands.try_recv().is_err());
+    }
+    for (key, value) in [
+        ("deps", json!("/anything => @tools")),
+        ("detected", json!(["/home/me => @cargo"])),
+        ("image", json!("--privileged")),
+        ("imageId", Value::Null),
+    ] {
+        let mut bad = p.clone();
+        bad["brief"]["coding"][key] = value;
+        assert!(start_command(&bad, false, "30").is_err());
+    }
+    p["brief"]["coding"]["imageId"] = json!(format!("sha256:{}", "b".repeat(64)));
+    assert_ne!(
+        cmd["reviewId"],
+        start_command(&p, false, "30").unwrap()["reviewId"]
+    );
 }

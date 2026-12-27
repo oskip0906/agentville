@@ -64,8 +64,47 @@ pub(super) fn editor(ui: &mut Ui, c: &mut Value, picker: &mut Option<FolderPicke
         ui,
         "Up to 2,000 tracked files at HEAD and 256 MiB total. Text up to 256 KiB per file and 8 MiB combined. Binary and larger files stay unchanged.",
     );
-    choose(ui, c, picker);
+    if cfg!(target_os = "linux") {
+        choose(ui, c, picker);
+    } else if cfg!(windows) {
+        small(ui, r"Paste a local path such as C:\Projects\my-app");
+    } else {
+        small(ui, "Paste a local path such as /Users/me/Projects/my-app");
+    }
     field(ui, c, "root", "Local Git repository · absolute path", 1);
+    let mut docker = c["runner"] == "docker";
+    if SUPPORTED {
+        ui.checkbox(&mut docker, "Use local Docker for checks");
+    } else {
+        docker = true;
+    }
+    if docker && c["runner"] != "docker" {
+        c["runner"] = json!("docker");
+        c["image"] = json!("python:3.13-slim");
+        c["deps"] = json!("");
+        c.as_object_mut().unwrap().remove("exclude");
+    } else if !docker && c["runner"] == "docker" {
+        let draft = c.as_object_mut().unwrap();
+        draft.remove("runner");
+        draft.remove("image");
+    }
+    if docker {
+        title(ui, "Local Docker · Linux containers");
+        small(
+            ui,
+            "Start Docker Desktop or a local Linux engine. Install a trusted Linux image with python3 and your tools first. AgentVille never downloads images or mounts host folders.",
+        );
+        field(ui, c, "image", "Local image · name and tag", 1);
+        small(
+            ui,
+            "For Python, install python:3.13-slim in Docker Desktop and try python3 -m unittest discover. Include other offline dependencies in your image. Save to check setup and pin the image ID.",
+        );
+    } else {
+        small(
+            ui,
+            "Linux checks require Git, system Python 3, bubblewrap and a systemd user session with resource limits.",
+        );
+    }
     field(ui, c, "checks", "Checks · 1–8 commands, one per line", 3);
     small(
         ui,
@@ -76,6 +115,14 @@ pub(super) fn editor(ui: &mut Ui, c: &mut Value, picker: &mut Option<FolderPicke
         ui,
         "Check scripts and common tests are protected. Lock custom runners and fixtures yourself. Use one path per line, such as src/main.rs or docs/. Use !tests/math.rs to unlock one file. Your locks take priority.",
     );
+    if docker {
+        ui.colored_label(
+            RUST,
+            "Only use trusted images without secrets. Checks can read everything in the image.",
+        );
+        ui.colored_label(RUST, PRIVACY);
+        return;
+    }
     title(ui, "Offline dependencies");
     small(
         ui,
@@ -125,6 +172,18 @@ pub(super) fn validate(c: &Value) -> Result<(), String> {
     // Use the engine's rule parser without opening the repository.
     crate::coding_repo::project::locked(&Default::default(), s(c, "locks"))
         .map_err(|error| error.to_string())?;
+    if c["runner"] == "docker" {
+        if !s(c, "deps").is_empty() || c.get("detected").is_some() || c.get("exclude").is_some() {
+            return Err("Remove host dependency mappings to use Docker.".into());
+        }
+        return crate::project_runner::docker::validate_image(s(c, "image"))
+            .map_err(|e| e.to_string());
+    }
+    if !SUPPORTED || c.get("runner").is_some() {
+        return Err(
+            "Choose local Docker for Linux container checks and save the brief again.".into(),
+        );
+    }
     for (i, line) in s(c, "deps")
         .lines()
         .enumerate()
@@ -162,18 +221,22 @@ pub(super) fn scope(c: &Value) -> String {
     if opaque > 0 {
         text.push_str("\nChecks read the original opaque files. Exit codes are shown and check output is withheld.");
     }
-    text.push_str("\n\nSystem tools · /usr/bin and /bin, including Python 3 and system Node.js and npm when installed. No network, personal home or account settings.\nRead-only dependency mounts");
-    if crate::collaboration::coding::repository::dependencies(c).is_empty() {
-        text.push_str(" · none");
-    }
-    for detected in rows(c, "detected").iter().filter_map(Value::as_str) {
-        let label = match detected.rsplit_once(" => ").map(|(_, dest)| dest) {
-            Some("@rustup") => "Stable Rust · cargo, rustc and native libraries",
-            Some("@cargo") => "Public crates.io index and cached crates only",
-            Some("node_modules") => "Node packages",
-            _ => "Python packages and rebuilt launchers",
-        };
-        text.push_str(&format!("\nDetected · {label}\n{detected}"));
+    if c["runner"] == "docker" {
+        text.push_str(&format!("\n\nLocal Docker · {}\n{}\nFresh Linux container per check. Read-only snapshot, no network or host mounts.", s(c,"image"), s(c,"imageId")));
+    } else {
+        text.push_str("\n\nSystem tools · /usr/bin and /bin, including Python 3 and system Node.js and npm when installed. No network, personal home or account settings.\nRead-only dependency mounts");
+        if crate::collaboration::coding::repository::dependencies(c).is_empty() {
+            text.push_str(" · none");
+        }
+        for detected in rows(c, "detected").iter().filter_map(Value::as_str) {
+            let label = match detected.rsplit_once(" => ").map(|(_, dest)| dest) {
+                Some("@rustup") => "Stable Rust · cargo, rustc and native libraries",
+                Some("@cargo") => "Public crates.io index and cached crates only",
+                Some("node_modules") => "Node packages",
+                _ => "Python packages and rebuilt launchers",
+            };
+            text.push_str(&format!("\nDetected · {label}\n{detected}"));
+        }
     }
     for (label, key) in [
         ("Custom mounts", "deps"),

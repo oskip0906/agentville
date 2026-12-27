@@ -3,6 +3,7 @@
 mod coding_repo;
 mod collaboration;
 mod companion;
+mod desktop_cli;
 mod engine;
 pub mod memory;
 pub mod runtime;
@@ -76,10 +77,15 @@ struct Update {
 struct Backend {
     tx: Sender<Message>,
     rx: Receiver<Update>,
+    closed: Option<Receiver<()>>,
 }
 impl Drop for Backend {
     fn drop(&mut self) {
         let _ = self.tx.send(Message::Close);
+        if let Some(closed) = &self.closed {
+            // Give the cancelled check time to remove its container, even on Quit.
+            let _ = closed.recv_timeout(Duration::from_secs(6));
+        }
     }
 }
 impl Backend {
@@ -87,7 +93,9 @@ impl Backend {
         let (tx, commands) = mpsc::channel();
         let send = tx.clone();
         let (updates, rx) = mpsc::channel();
+        let (finished, closed) = mpsc::channel();
         thread::spawn(move || {
+            let mut checks = Vec::<thread::JoinHandle<()>>::new();
             let mut discovering = false;
             let mut current = String::new();
             let publish = |state: Result<Value>,
@@ -178,10 +186,15 @@ impl Backend {
                         for job in jobs {
                             let reply = send.clone();
                             let client = engine.client.clone();
-                            thread::spawn(move || {
+                            let checking = matches!(job.effect, engine::Effect::Verify(_));
+                            let handle = thread::spawn(move || {
                                 let result = job.execute(&client);
                                 let _ = reply.send(Message::Reply(job, result));
                             });
+                            if checking {
+                                checks.retain(|job| !job.is_finished());
+                                checks.push(handle);
+                            }
                         }
                         None
                     }
@@ -193,8 +206,17 @@ impl Backend {
                 }
                 publish(state, command, error, discovering);
             }
+            drop(engine); // Cancel in-flight checks before joining their cleanup.
+            for check in checks {
+                let _ = check.join();
+            }
+            let _ = finished.send(());
         });
-        Self { tx, rx }
+        Self {
+            tx,
+            rx,
+            closed: Some(closed),
+        }
     }
 }
 

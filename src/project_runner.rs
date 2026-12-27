@@ -8,6 +8,7 @@ use std::{
 };
 
 type Map = BTreeMap<String, String>;
+pub(crate) mod docker;
 
 #[cfg(all(
     target_os = "linux",

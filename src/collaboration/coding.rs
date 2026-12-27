@@ -219,6 +219,7 @@ pub struct Verification {
     files: Files,
     checks: Vec<Check>,
     deps: Option<String>,
+    image: Option<String>,
     assets: coding_repo::project::Assets,
 }
 
@@ -268,6 +269,7 @@ impl Verification {
                 files,
                 checks,
                 deps: Some(repository::dependencies(spec)),
+                image: (spec["runner"] == "docker").then(|| s(spec, "imageId").to_owned()),
                 assets: base.assets.clone(),
             }));
         }
@@ -291,6 +293,7 @@ impl Verification {
             files,
             checks,
             deps: None,
+            image: None,
             assets: Default::default(),
         }))
     }
@@ -300,13 +303,24 @@ impl Verification {
         for check in &self.checks {
             ensure!(!cancel.load(Ordering::Acquire), "Stopped.");
             if let Some(deps) = &self.deps {
-                let (exit, actual) = crate::project_runner::run_with_assets(
-                    &self.files,
-                    &self.assets,
-                    &check.command,
-                    deps,
-                    cancel,
-                )?;
+                let (exit, actual) = if let Some(id) = &self.image {
+                    ensure!(deps.is_empty(), "Host mappings cannot be used with Docker.");
+                    crate::project_runner::docker::run(
+                        &self.files,
+                        &self.assets,
+                        &check.command,
+                        id,
+                        cancel,
+                    )?
+                } else {
+                    crate::project_runner::run_with_assets(
+                        &self.files,
+                        &self.assets,
+                        &check.command,
+                        deps,
+                        cancel,
+                    )?
+                };
                 // An untrusted test could print any asset, even encoded.
                 // Only pass a fixed diagnostic and the exit status outward.
                 let actual = if self.assets.len() == 0 {
@@ -391,7 +405,14 @@ impl Verification {
             if self.owner.is_none()
                 && let Some(issue) = repository::missing_dependency(results, &self.files)
             {
-                super::block(p, &issue);
+                if self.image.is_some() {
+                    super::block(
+                        p,
+                        "Missing offline dependency. Choose a trusted Docker image with the required packages and save the brief again.",
+                    );
+                } else {
+                    super::block(p, &issue);
+                }
                 return Ok(());
             }
             w["coding"]["message"] = json!(message);
@@ -431,7 +452,8 @@ fn token(w: &Value) -> String {
 
 fn can_apply(p: &Value) -> bool {
     let w = &p["workflow"];
-    cfg!(target_os = "linux")
+    (cfg!(target_os = "linux")
+        || repository::enabled(w) && w["brief"]["coding"]["runner"] == "docker")
         && pending_result(w)
         && w["coding"]["attempted"] != true
         && w["status"] == "succeeded"

@@ -92,7 +92,10 @@ fn check_checkout(root: &Path, path: &str) -> Result<()> {
                 #[cfg(windows)]
                 super::check_dir(&current)?;
             }
-            Ok(meta) if meta.is_file() => break,
+            Ok(meta) if meta.is_file() => {
+                super::check_redirect(&meta)?;
+                break;
+            }
             Ok(_) => anyhow::bail!("Unsafe symlink or special file at {path}."),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
             Err(err) => return Err(err.into()),
@@ -328,7 +331,7 @@ pub fn diff(base: &Map, updated: &Map, locks: &str) -> Result<String> {
             if let Some(body) = files.get(path) {
                 let file = scratch.join(side).join(path);
                 fs::create_dir_all(file.parent().context(UNSAFE)?)?;
-                fs::write(file, body)?;
+                fs::File::create_new(file)?.write_all(body.as_bytes())?;
             }
         }
     }

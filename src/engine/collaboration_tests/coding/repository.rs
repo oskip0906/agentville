@@ -1,4 +1,4 @@
-//! Only signed-in JSON replies are simulated. All checks use the real sandbox.
+//! Signed-in JSON replies are simulated. The offline Docker test also stubs the CLI.
 use super::*;
 
 struct Suite {
@@ -59,6 +59,15 @@ const PYTHON: Suite = Suite {
 };
 
 fn setup_repo(suite: &Suite, checks: &str, limit: u64) -> Result<(TempDir, Engine)> {
+    setup_repo_with_image(suite, checks, limit, None)
+}
+
+fn setup_repo_with_image(
+    suite: &Suite,
+    checks: &str,
+    limit: u64,
+    image: Option<&str>,
+) -> Result<(TempDir, Engine)> {
     let (dir, mut e) = setup()?;
     git(&dir, &["init", "-b", "fixture"]);
     for (path, contents) in suite.files.iter().chain(&[
@@ -77,9 +86,13 @@ fn setup_repo(suite: &Suite, checks: &str, limit: u64) -> Result<(TempDir, Engin
         .iter()
         .map(|a| &a["id"])
         .collect::<Vec<_>>();
-    let save = json!({"type":"saveBrief","revision":p["brief"]["revision"],"mode":"chatgpt","members":ids,
+    let mut save = json!({"type":"saveBrief","revision":p["brief"]["revision"],"mode":"chatgpt","members":ids,
         "objective":"Fix double and update usage","context":"Signed integers","criteria":"Tests pass and the old usage note is replaced",
         "coding":{"kind":"repository","root":dir.path(),"checks":checks,"locks":"docs/private.md","deps":""}});
+    if let Some(image) = image {
+        save["coding"]["runner"] = json!("docker");
+        save["coding"]["image"] = json!(image);
+    }
     command(&mut e, save)?;
     let spec = &project(&e)["brief"]["coding"];
     assert_eq!(spec["fileCount"], suite.files.len() + 2);
@@ -110,8 +123,17 @@ fn inspect(path: &str) -> Value {
 }
 
 fn exercise(suite: &Suite, conflict: bool, fault: Option<(&str, &str)>) -> Result<()> {
+    exercise_with_image(suite, conflict, fault, None)
+}
+
+fn exercise_with_image(
+    suite: &Suite,
+    conflict: bool,
+    fault: Option<(&str, &str)>,
+    image: Option<&str>,
+) -> Result<()> {
     let fail = fault.is_some();
-    let (dir, mut e) = setup_repo(suite, suite.command, 19)?;
+    let (dir, mut e) = setup_repo_with_image(suite, suite.command, 19, image)?;
     let before = git(&dir, &["status", "--porcelain"]);
     let head = git(&dir, &["rev-parse", "HEAD"]);
     let mut checks = 0;
@@ -816,4 +838,29 @@ fn absent_package_blocks_the_integrated_check_with_a_remedy() -> Result<()> {
     );
     assert!(e.tick(now())?.is_empty());
     Ok(())
+}
+
+#[test]
+fn docker_repository_consent_candidates_review_and_branch_with_stub_cli() -> Result<()> {
+    crate::project_runner::docker::tests::with_stub(|| {
+        exercise_with_image(
+            &PYTHON,
+            false,
+            Some(("x * 3", "AssertionError")),
+            Some("python:3.13-slim"),
+        )
+    })
+}
+
+#[test]
+#[ignore = "requires an approved local Docker Linux engine and Python image"]
+fn docker_real_repository() -> Result<()> {
+    let image =
+        std::env::var("AGENTVILLE_TEST_IMAGE").unwrap_or_else(|_| "python:3.13-slim".into());
+    exercise_with_image(
+        &PYTHON,
+        false,
+        Some(("x * 3", "AssertionError")),
+        Some(&image),
+    )
 }
