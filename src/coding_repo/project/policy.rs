@@ -116,18 +116,17 @@ pub(crate) fn secret(text: &str) -> bool {
         (?:password|passwd|passphrase|pwd|secret|token|authorization|cookie|(?:api|private|secret|access|signing|encryption|account)[_-]?key)
         [0-9]*(?:[-_](?:prod|production|dev|test|staging|local|qa))?\s*
         (?::[\x20\t]*(?:typing\.)?Optional\[str\][\x20\t]*)?([:=])\s*([\w+/!@%&=.-]+)\s*(?:$|;|\x23)
-        # Constructor copies start before the bare setting. Allow only a
-        # standalone statement, and reject trailing comments or other text.
+        # Only standalone copies bypass the bare-setting rule above.
         |(?-i:^[\x20\t]*(?:self|this)\.
             (?:token[\x20\t]*=[\x20\t]*token|password[\x20\t]*=[\x20\t]*password)
-            (?:[\x20\t]*(?:;[\x20\t]*)?\r?$|(?P<extra>[\x20\t;\x23]|//|/\*)))
+            [\x20\t]*(?:;[\x20\t]*)?\r?$)
     ").unwrap()
     });
     SECRET.is_match(text)
         || BARE.captures_iter(text).any(|m| {
             // Only the bare-setting alternative captures a separator and value.
             let Some(separator) = m.get(1) else {
-                return m.name("extra").is_some();
+                return false;
             };
             !matches!(
                 (separator.as_str(), &m[2]),

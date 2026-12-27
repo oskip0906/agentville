@@ -998,6 +998,14 @@ mod tests {
 
     #[test]
     fn constructor_and_traceback_exemptions_require_standalone_lines() {
+        // Source keeps its existing bare-value delimiters. Diagnostics
+        // also screen unlabelled prose after a binding.
+        for binding in ["self.token = token", "this.password = password"] {
+            for suffix in [" # payload", "; payload", "; // payload", ";# payload"] {
+                let line = format!("    {binding}{suffix}\n");
+                assert!(source_fragment(&line, 1024).is_err(), "{line}");
+            }
+        }
         for binding in [
             "self.token = token",
             "this.password = password",
@@ -1018,9 +1026,6 @@ mod tests {
                 " payload",
             ] {
                 let line = format!("    {binding}{suffix}\n");
-                if binding.starts_with("self.") || binding.starts_with("this.") {
-                    assert!(source_fragment(&line, 1024).is_err(), "{line}");
-                }
                 assert!(diagnostic(&line).is_err(), "{line}");
             }
         }

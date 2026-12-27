@@ -156,6 +156,23 @@ fn merge_is_relative_to_base_and_reports_all_conflicts() -> Result<()> {
 }
 
 #[test]
+fn constructor_expressions_survive_repository_loading() -> Result<()> {
+    let (_dir, root, _) = fixture()?;
+    let repo = Path::new(&root);
+    fs::create_dir_all(repo.join("src"))?;
+    let python = "class Client:\n    def __init__(self, token, password):\n        self.token = token or None\n        self.password = password if password else ''\n";
+    let typescript = "class Client {\n    constructor(token, password) {\n        this.token = token ?? null;\n        this.password = password || null;\n    }\n}\n";
+    fs::write(repo.join("src/client.py"), python)?;
+    fs::write(repo.join("src/client.ts"), typescript)?;
+    local(repo, &["add", "src"]);
+    local(repo, &["commit", "-m", "constructor expressions"]);
+    let (_, files, _) = snapshot(&root)?;
+    assert_eq!(files["src/client.py"], python);
+    assert_eq!(files["src/client.ts"], typescript);
+    Ok(())
+}
+
+#[test]
 fn rejects_unsafe_paths_credentials_and_ambiguous_trees() -> Result<()> {
     for path in [
         "",
