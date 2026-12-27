@@ -58,6 +58,27 @@ mod stub_cli {
     use super::*;
     use std::{cell::RefCell, fs, os::unix::fs::PermissionsExt, thread};
 
+    #[test]
+    fn supervisor_allows_only_inactive_unrouted_extra_interfaces() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let status =
+            crate::desktop_cli::isolated(std::path::Path::new("/usr/bin/python3"), dir.path())
+                .args([
+                    "-I",
+                    "-S",
+                    "-B",
+                    "-c",
+                    concat!(
+                        include_str!("network.py"),
+                        "\n",
+                        include_str!("network_test.py")
+                    ),
+                ])
+                .status()?;
+        assert!(status.success());
+        Ok(())
+    }
+
     thread_local! {
         static EXE: RefCell<Option<PathBuf>> = const {RefCell::new(None)};
     }
@@ -111,6 +132,13 @@ mod stub_cli {
                 result
             };
             assert_eq!(run("fail", 5)?, (7, "diagnostic".into()));
+            fs::remove_file(dir.join("snapshot"))?;
+            assert_eq!(run("network-rejected", 5).unwrap_err().to_string(), NETWORK);
+            assert!(!dir.join("snapshot").exists());
+            for scenario in ["bridge", "bad-mode", "missing-mode", "inspect-error"] {
+                assert_eq!(run(scenario, 5).unwrap_err().to_string(), NETWORK);
+                assert!(!dir.join("started").exists(), "{scenario}");
+            }
             for scenario in [
                 "oom",
                 "disconnect",
@@ -185,17 +213,20 @@ fn local_container() -> Result<()> {
     let id = probe(&image, None, "python3 check.py")?;
     let files = Map::from([(
         "check.py".into(),
-        r#"
+        concat!(
+            include_str!("network.py"),
+            r#"
 import os, sys
 assert os.getuid() == 65534 and os.getcwd() == '/work'
 assert not os.access('check.py', os.W_OK) and not os.access('.', os.W_OK)
 assert not os.path.exists('/var/run/docker.sock') and not os.path.exists('.git')
-assert set(os.listdir('/sys/class/net')) == {'lo'}
+assert isolated_network('/sys/class/net', '/proc/net')
 assert not os.path.exists('/tmp/ran')
 open('/tmp/ran', 'w').close()
 print('real check')
 sys.exit(int(sys.argv[1]))
 "#
+        )
         .into(),
     )]);
     for exit in [7, 0] {

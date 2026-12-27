@@ -31,6 +31,8 @@ elif op == 'create':
     Path('name').write_text(flags[1])
     if mode == 'create-error':
         sys.exit(1)
+    Path('network-inspected').unlink(missing_ok=True)
+    Path('started').unlink(missing_ok=True)
     print(cid)
 elif op == 'exec':
     assert flags[:3] == ['-i', '--user=65533:65533', cid]
@@ -40,7 +42,11 @@ elif op == 'exec':
     if mode != 'no-ack':
         os.write(1, b'OK')
 elif op == 'start':
-    assert flags == ['-ai', cid]
+    Path('started').touch()
+    assert flags == ['-ai', cid] and Path('network-inspected').exists()
+    if mode == 'network-rejected':
+        os.write(1, b'N')
+        sys.exit(125)
     os.write(1, b'R')
     request = json.loads(sys.stdin.readline())
     code, text, marker = 0, b'', b'D'
@@ -68,7 +74,14 @@ elif op == 'start':
     sys.stdout.buffer.write(text + marker)
     sys.exit(code)
 elif op == 'container':
-    assert flags[-1] == cid
+    assert flags[:2] == ['inspect', '--format'] and flags[-1] == cid
+    if flags[2] == '{{.HostConfig.NetworkMode}}':
+        Path('network-inspected').touch()
+        if mode == 'inspect-error':
+            sys.exit(1)
+        print({'bridge': 'bridge', 'bad-mode': 'none extra', 'missing-mode': ''}.get(mode, 'none'))
+        sys.exit(0)
+    assert flags[2] == '{{json .State}}'
     print(json.dumps(dict(Status='exited', OOMKilled=mode=='oom', Error='',
                           ExitCode=9 if mode=='wrong-exit' else int(Path('exit').read_text()))))
 elif op == 'rm':

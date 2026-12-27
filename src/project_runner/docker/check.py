@@ -12,11 +12,18 @@ quota, period = map(int, limit('cpu.max').split())
 with open('/proc/self/status', 'r') as f:
     status = dict(line.split(':', 1) for line in f if ':' in line)
 if (int(status['NoNewPrivs']) != 1 or int(status['Seccomp']) != 2
-        or int(status['CapEff'], 16) != 0 or set(os.listdir('/sys/class/net')) != {'lo'}
+        or int(status['CapEff'], 16) != 0
         or os.getuid() != 65534 or os.access('/work', os.W_OK)
         or int(limit('memory.max')) > 1073741824 or int(limit('memory.swap.max')) != 0
         or int(limit('pids.max')) > 128 or quota > 2 * period):
     sys.exit(125)
+try:
+    isolated = isolated_network('/sys/class/net', '/proc/net')
+except (OSError, UnicodeError):
+    isolated = False
+if not isolated:
+    os.write(1, b'N')
+    os._exit(125)
 os.write(1, b'R')
 args = json.loads(sys.stdin.buffer.readline(65536))
 if isinstance(args, dict):

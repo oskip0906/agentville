@@ -19,10 +19,15 @@ use uuid::Uuid;
 
 const DAEMON: &str = "Cannot reach local Docker. Start Docker Desktop in Linux container mode or start the local Linux engine and check socket access.";
 const IMAGE: &str = "Local Linux image unavailable or declares volumes. Install a trusted Linux image with Python 3 and your check tools, then save again. AgentVille never pulls images.";
+const NETWORK: &str = "Docker network isolation could not be verified. Check network mode none, interface state and IPv4 and IPv6 routes inside the container.";
 const ISOLATION: &str = "Docker isolation failed. Use a Linux image with python3 on PATH and enable seccomp and cgroup v2 CPU, memory, swap and process limits.";
 const LOST: &str = "Docker did not confirm a complete check. Verify Docker is running and retry.";
 const LIMIT: usize = 256 * 1024;
-const CHECK: &str = include_str!("docker/check.py");
+const CHECK: &str = concat!(
+    include_str!("docker/network.py"),
+    "\n",
+    include_str!("docker/check.py")
+);
 const IMPORT: &str = include_str!("docker/import.py");
 
 fn local_host() -> Result<String> {
@@ -203,6 +208,19 @@ fn container(
             cid.len() == 64 && cid.bytes().all(|b| b.is_ascii_hexdigit()),
             ISOLATION
         );
+        let network = cli.query(
+            &[
+                "container",
+                "inspect",
+                "--format",
+                "{{.HostConfig.NetworkMode}}",
+                &cid,
+            ],
+            budget,
+            NETWORK,
+        )?;
+        ensure!(network == "none", NETWORK);
+        budget.check()?;
         let mut gate = cli.launch(&["start", "-ai", &cid], Stdio::piped(), LIMIT + 1)?;
         gate.ready(budget)?;
         let (snapshot, request) = if let Some(snapshot) = snapshot {

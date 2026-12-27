@@ -81,17 +81,14 @@ impl Process {
     }
 
     pub fn ready(&self, budget: &Budget) -> Result<()> {
-        ensure!(
-            self.receive(budget).map_err(|e| {
-                if budget.check().is_err() {
-                    e
-                } else {
-                    anyhow::anyhow!(ISOLATION)
-                }
-            })? == b"R",
-            ISOLATION
-        );
-        Ok(())
+        match self.receive(budget).as_deref() {
+            Ok(b"R") => Ok(()),
+            Ok(b"N") => bail!(NETWORK),
+            _ => {
+                budget.check()?;
+                bail!(ISOLATION)
+            }
+        }
     }
 
     pub fn release(&mut self, args: Vec<u8>) -> Result<()> {
