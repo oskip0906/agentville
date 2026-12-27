@@ -695,8 +695,8 @@ pub(super) fn diagnostic(actual: &str) -> Result<String> {
         !project::secret(actual) && !actual.contains("PRIVATE KEY-----"),
         "Sensitive check output withheld."
     );
-    // Tracebacks echo source lines. Withhold these bindings, including the
-    // index, but screen any trailing comment, statement or subsequent line.
+    // Withhold only standalone bindings echoed in tracebacks. Lines with
+    // comments or extra statements must pass the full prose screen.
     static ECHOED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
             r"(?mx)
@@ -704,7 +704,7 @@ pub(super) fn diagnostic(actual: &str) -> Result<String> {
                 (?:self|this)\.(?:token[\x20\t]*=[\x20\t]*token|password[\x20\t]*=[\x20\t]*password)
               | token[\x20\t]*=[\x20\t]*tokens\[(?:[0-9]+|[a-zA-Z_]\w*)\]
               | token[\x20\t]*:[\x20\t]*(?:typing\.)?Optional\[str\][\x20\t]*=[\x20\t]*None
-            )[\x20\t]*(\r?$|;|\x23)
+            )[\x20\t]*(?:;[\x20\t]*)?(\r?)$
         ",
         )
         .unwrap()
@@ -997,12 +997,42 @@ mod tests {
     }
 
     #[test]
+    fn constructor_and_traceback_exemptions_require_standalone_lines() {
+        for binding in [
+            "self.token = token",
+            "this.password = password",
+            "token = tokens[x]",
+            "token: Optional[str] = None",
+        ] {
+            let standalone = format!("\t{binding} ; \t\r\n");
+            assert!(source_fragment(&standalone, 1024).is_ok());
+            assert_eq!(
+                diagnostic(&standalone).unwrap(),
+                "[source binding withheld]\r\n"
+            );
+            for suffix in [
+                " # payload",
+                "; payload",
+                "; // payload",
+                " // payload",
+                " payload",
+            ] {
+                let line = format!("    {binding}{suffix}\n");
+                if binding.starts_with("self.") || binding.starts_with("this.") {
+                    assert!(source_fragment(&line, 1024).is_err(), "{line}");
+                }
+                assert!(diagnostic(&line).is_err(), "{line}");
+            }
+        }
+    }
+
+    #[test]
     fn source_bindings_do_not_exempt_secrets_on_the_same_line() {
         for line in [
             "self.token = token",
             "this.password = password;",
             "token = tokens[0]",
-            "token = tokens[x]  # pick",
+            "token = tokens[x]",
             "token: Optional[str] = None",
             "token: Token",
             "token = next_token(items)",
