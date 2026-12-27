@@ -50,9 +50,15 @@ fn exports_exact_nested_tree_without_touching_checkout_or_reflog() -> Result<()>
     assert_eq!(base[script], "#!/bin/sh\nexit 1\n");
     assert_eq!(base["apps/web/bin/empty"], "");
     let mut next = base.clone();
-    edit(&mut next, script, Some("#!/bin/sh\r\nexit 0\r\n"), "")?;
-    edit(&mut next, "apps/web/page.ts", None, "")?;
-    edit(&mut next, "lib/core/new text.txt", Some("é\n"), "")?;
+    edit(
+        &base,
+        &mut next,
+        script,
+        Some("#!/bin/sh\r\nexit 0\r\n"),
+        "",
+    )?;
+    edit(&base, &mut next, "apps/web/page.ts", None, "")?;
+    edit(&base, &mut next, "lib/core/new text.txt", Some("é\n"), "")?;
     let patch = diff(&base, &next, "")?;
     assert!(patch.contains("+exit 0") && patch.contains("-const v") && patch.contains("+é"));
     assert!(!patch.contains("one.py"));
@@ -107,13 +113,13 @@ fn locks_and_warnings_cover_new_existing_and_deleted_files() -> Result<()> {
         "!tests/",
         "!tests/b.rs",
     ] {
-        assert!(edit(&mut next, "tests/a.rs", None, rules).is_err());
+        assert!(edit(&base, &mut next, "tests/a.rs", None, rules).is_err());
         assert_eq!(next, base);
     }
     let rules = "!tests/a.rs\r\n!Cargo.toml\n!test_new.py";
-    edit(&mut next, "tests/a.rs", None, rules)?;
-    edit(&mut next, "Cargo.toml", Some("two\n"), rules)?;
-    edit(&mut next, "test_new.py", Some(""), rules)?;
+    edit(&base, &mut next, "tests/a.rs", None, rules)?;
+    edit(&base, &mut next, "Cargo.toml", Some("two\n"), rules)?;
+    edit(&base, &mut next, "test_new.py", Some(""), rules)?;
     let patch = diff(&base, &next, rules)?;
     for name in ["tests/a.rs", "Cargo.toml", "test_new.py"] {
         assert!(
@@ -124,8 +130,8 @@ fn locks_and_warnings_cover_new_existing_and_deleted_files() -> Result<()> {
     }
     assert!(diff(&base, &next, "").is_err());
     assert!(merge(&base, &[next], "").is_err());
-    assert!(edit(&mut Map::new(), "src/file", Some("x"), "src/").is_err());
-    edit(&mut Map::new(), "src2/file", Some("x"), "src/")?;
+    assert!(edit(&Map::new(), &mut Map::new(), "src/file", Some("x"), "src/").is_err());
+    edit(&Map::new(), &mut Map::new(), "src2/file", Some("x"), "src/")?;
     Ok(())
 }
 
@@ -173,7 +179,14 @@ fn rejects_unsafe_paths_credentials_and_ambiguous_trees() -> Result<()> {
         ".gitattributes",
     ] {
         assert!(
-            edit(&mut Map::new(), path, Some("content"), &format!("!{path}")).is_err(),
+            edit(
+                &Map::new(),
+                &mut Map::new(),
+                path,
+                Some("content"),
+                &format!("!{path}")
+            )
+            .is_err(),
             "{path:?}"
         );
     }
@@ -395,16 +408,22 @@ fn inline_tests_lock_original_contents_and_flag_explicit_overrides() -> Result<(
     assert_eq!(locked(&base, "")?, base.keys().cloned().collect::<Vec<_>>());
     let mut next = base.clone();
     for path in base.keys() {
-        assert!(edit(&mut next, path, None, "").is_err());
-        assert!(edit(&mut next, path, Some("replacement"), "!src/other.rs").is_err());
+        assert!(edit(&base, &mut next, path, None, "").is_err());
+        assert!(edit(&base, &mut next, path, Some("replacement"), "!src/other.rs").is_err());
     }
     assert_eq!(next, base);
     let rules = "!src/lib.rs\n!src/math.py\n!src/main.js";
     assert_eq!(locked(&base, rules)?.len(), base.len() - 3);
-    assert!(edit(&mut next, "src/lib.rs", None, "!src/lib.rs\nsrc/").is_err());
-    edit(&mut next, "src/lib.rs", Some("pub fn f() {}"), rules)?;
-    edit(&mut next, "src/math.py", None, rules)?;
-    edit(&mut next, "src/main.js", Some("import 'node:test';"), rules)?;
+    assert!(edit(&base, &mut next, "src/lib.rs", None, "!src/lib.rs\nsrc/").is_err());
+    edit(&base, &mut next, "src/lib.rs", Some("pub fn f() {}"), rules)?;
+    edit(&base, &mut next, "src/math.py", None, rules)?;
+    edit(
+        &base,
+        &mut next,
+        "src/main.js",
+        Some("import 'node:test';"),
+        rules,
+    )?;
     assert!(diff(&base, &next, "").is_err());
     assert!(merge(&base, std::slice::from_ref(&next), "").is_err());
     let patch = diff(&base, &next, rules)?;
@@ -487,7 +506,8 @@ fn opaque_objects_survive_dirty_checkout_staging_and_export() -> Result<()> {
     local(repo, &["commit", "-m", "assets"]);
     fs::write(repo.join("docs/pixel.bin"), "dirty")?;
     fs::remove_file(repo.join("large.txt"))?;
-    let (head, mut files, assets) = snapshot(&root)?;
+    let (head, base, assets) = snapshot(&root)?;
+    let mut files = base.clone();
     assert_eq!(assets.len(), 2);
     assert_eq!(assets.size("large.txt"), Some(large.len()));
     assert!(!files.contains_key("docs/pixel.bin") && !files.contains_key("large.txt"));
@@ -512,7 +532,7 @@ fn opaque_objects_survive_dirty_checkout_staging_and_export() -> Result<()> {
         assert_eq!(fs::read(work.path().join("docs/pixel.bin"))?, binary);
         assert_eq!(fs::read(work.path().join("large.txt"))?, large);
     }
-    edit(&mut files, "one.py", Some("print(4)\n"), "")?;
+    edit(&base, &mut files, "one.py", Some("print(4)\n"), "")?;
     assert!(apply(&root, &head, &files, "!large.txt").is_err());
     let branch = apply(&root, &head, &files, "")?;
     let objects = |rev: &str| local(repo, &["ls-tree", "-r", rev, "docs/pixel.bin", "large.txt"]);

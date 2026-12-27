@@ -106,20 +106,28 @@ pub(crate) fn secret(text: &str) -> bool {
         |://[^\s/]+@|[?&](?:auth|key|sig|signature|x-amz-credential|x-amz-signature|x-goog-signature)=\S
         |(?:password|passwd|passphrase|pwd|secret|token|authorization|cookie
             |(?:api|private|secret|access|signing|encryption|account)[_-]?key(?:[_-]?id)?)
-            [0-9]*(?:[-_](?:prod|production|dev|test|staging|local|qa))?["']?\s*[:=]\s*["'\x60][^"'\x60\r\n]+
+            [0-9]*(?:[-_](?:prod|production|dev|test|staging|local|qa))?["']?\s*
+            (?::[\x20\t]*(?:typing\.)?Optional\[str\][\x20\t]*)?[:=]\s*["'\x60][^"'\x60\r\n]+
         |--(?:[\w-]+-)?(?:password|passwd|secret|token|api-key)(?:\s+|=)["'\x60]?[\w.+/=-]+
     "#).unwrap()
     });
     static BARE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?imx)
-        (?:password|passwd|passphrase|pwd|secret|token|authorization|cookie|(?:api|private|secret|access|signing|encryption|account)[_-]?key)
-        [0-9]*(?:[-_](?:prod|production|dev|test|staging|local|qa))?\s*([:=])\s*([\w+/!@%&=.-]+)\s*(?:$|;|\x23)
+        # Recognize exact constructor copies before testing bare settings.
+        (?-i:^[\x20\t]*(?:self|this)\.(?:token[\x20\t]*=[\x20\t]*token|password[\x20\t]*=[\x20\t]*password)[\x20\t]*(?:\r?$|;|\x23))
+        |(?:password|passwd|passphrase|pwd|secret|token|authorization|cookie|(?:api|private|secret|access|signing|encryption|account)[_-]?key)
+        [0-9]*(?:[-_](?:prod|production|dev|test|staging|local|qa))?\s*
+        (?::[\x20\t]*(?:typing\.)?Optional\[str\][\x20\t]*)?([:=])\s*([\w+/!@%&=.-]+)\s*(?:$|;|\x23)
     ").unwrap()
     });
     SECRET.is_match(text)
         || BARE.captures_iter(text).any(|m| {
+            // Only the bare-setting alternative captures a separator and value.
+            let Some(separator) = m.get(1) else {
+                return false;
+            };
             !matches!(
-                (&m[1], &m[2]),
+                (separator.as_str(), &m[2]),
                 (":", "Token")
                     | (
                         _,

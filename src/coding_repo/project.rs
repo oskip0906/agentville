@@ -225,13 +225,20 @@ pub fn locked(files: &Map, locks: &str) -> Result<Vec<String>> {
         .collect())
 }
 
-pub fn check_edit(files: &Map, path: &str, locks: &str) -> Result<()> {
+pub fn check_edit(base: &Map, path: &str, locks: &str) -> Result<()> {
     path_ok(path)?;
-    Locks::parse(locks)?.check(path, files.get(path).map(String::as_str))
+    Locks::parse(locks)?.check(path, base.get(path).map(String::as_str))
 }
 
-pub fn edit(files: &mut Map, path: &str, body: Option<&str>, locks: &str) -> Result<()> {
-    check_edit(files, path, locks)?;
+// Lock decisions always use the pinned tree, including after a candidate adds tests.
+pub fn edit(
+    base: &Map,
+    files: &mut Map,
+    path: &str,
+    body: Option<&str>,
+    locks: &str,
+) -> Result<()> {
+    check_edit(base, path, locks)?;
     ensure!(
         body.is_some() || files.contains_key(path),
         "Cannot delete missing file {path}."
@@ -247,7 +254,7 @@ pub fn edit(files: &mut Map, path: &str, body: Option<&str>, locks: &str) -> Res
     } else {
         next.remove(path);
     }
-    diff(files, &next, locks)?;
+    diff(base, &next, locks)?;
     *files = next;
     Ok(())
 }
