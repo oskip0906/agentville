@@ -15,18 +15,38 @@ export function labels(select) {
     if (menu.value) select(menu.value, true)
     menu.selectedIndex = 0
   }
-  function update(items, selected) {
-    const focused = document.activeElement?.dataset.id
+  function createPin({ id, model }) {
+    const button = document.createElement('button')
+    button.dataset.id = id
+    button.onclick = () => select(id, false)
+    const badge = model ? document.createElement('i') : null
+    if (badge) button.append(badge)
+    else {
+      button.className = 'venue'
+      button.innerHTML =
+        '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="' + icons[id] + '"/></svg>'
+    }
+    const name = document.createElement('b')
+    button.append(name)
+    pins.append(button)
+    return { button, badge, name }
+  }
+  function update(items, selected, projectChanged) {
+    // A host refresh can land between pointerdown and pointerup. Keep each
+    // visible target attached so the browser can finish its click normally.
+    const previous = new Map(labels.map(({ a, pin }) => [a.id, pin]))
+    if (projectChanged) {
+      pins.replaceChildren()
+      previous.clear()
+    }
     menu.replaceChildren(new Option('Find in town', ''))
-    pins.replaceChildren()
     labels = items
       .map((a) => {
         const active = a.id === selected
-        const button = document.createElement('button')
-        button.dataset.id = a.id
-        button.onclick = () => select(a.id, false)
-        if (a.model) {
-          const badge = document.createElement('i')
+        const pin = previous.get(a.id) || createPin(a)
+        previous.delete(a.id)
+        const { button, badge, name } = pin
+        if (badge) {
           badge.style.background =
             {
               running: '#21846c',
@@ -36,38 +56,29 @@ export function labels(select) {
               unknown: '#b54229',
               stopped: '#807970',
             }[a.status] || '#819d87'
-          if (a.status === 'blocked' || a.status === 'unknown') {
-            badge.style.borderRadius = '2px'
-            badge.style.transform = 'rotate(45deg)'
-          }
-          button.append(badge)
-        } else {
-          button.className = 'venue'
-          button.innerHTML =
-            '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="' + icons[a.id] + '"/></svg>'
+          const alert = a.status === 'blocked' || a.status === 'unknown'
+          badge.style.borderRadius = alert ? '2px' : ''
+          badge.style.transform = alert ? 'rotate(45deg)' : ''
         }
-        const name = document.createElement('b')
         name.textContent = a.name + (active && a.status ? ' · ' + a.status : '')
-        button.append(name)
         button.title = [a.name, a.role, a.status].filter(Boolean).join(' · ')
         button.setAttribute('aria-label', button.title)
         button.classList.toggle('active', active)
         button.setAttribute('aria-pressed', String(active))
         menu.add(new Option(button.title, a.id))
-        pins.append(button)
         const priority = active ? 4 : !a.model ? 3 : a.status === 'blocked' ? 2 : 1
-        return { button, a, priority }
+        return { pin, a, priority }
       })
       .sort((a, b) => b.priority - a.priority)
+    for (const { button } of previous.values()) button.remove()
     for (const entry of labels) {
-      entry.w = entry.button.offsetWidth
-      entry.h = entry.button.offsetHeight
-      if (focused === entry.a.id) entry.button.focus({ preventScroll: true })
+      entry.w = entry.pin.button.offsetWidth
+      entry.h = entry.pin.button.offsetHeight
     }
   }
   function layout(camera) {
     const taken = [nav.getBoundingClientRect(), menu.getBoundingClientRect()]
-    for (const { button, a, w, h } of labels) {
+    for (const { pin: { button }, a, w, h } of labels) {
       const p = new T.Vector3(a.x, a.height, a.z).project(camera)
       const x = (1 + p.x) * innerWidth * 0.5,
         y = (1 - p.y) * innerHeight * 0.5

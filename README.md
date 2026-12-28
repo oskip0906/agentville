@@ -1,18 +1,26 @@
-# AgentVille 0.4.1
+# AgentVille 5.0.0
 
-AgentVille is a native Rust desktop workspace for configuring teams around shared projects and objectives. **Town** and **Operations** show the same brief, team, progress, results and controls. Try team collaboration offline, opt into model-backed written work or repository coding teams, run a queue simulation or supervise coding turns through T3. The desktop app starts offline, opens no network listener and uses no browser, webview, JavaScript or Node.js. The optional T3 Code companion runs separately.
+AgentVille is a native Rust desktop workspace for configuring teams around shared projects and objectives. **Town** and **Operations** show the same brief, team, progress, results and controls. Try team collaboration offline, opt into model-backed written work or repository coding teams, run a queue simulation or supervise coding turns through T3. The desktop app starts offline and opens no network listener. Town renders a bundled Three.js village inside the system webview. The rest of the interface and all project controls run in Rust. The optional T3 Code companion runs separately.
 
 ## Open the app
 
 - **macOS** — Open the disk image, drag AgentVille into Applications and open the app.
-- **Windows** — Run `agentville.exe` from a directory you trust.
-- **Linux** — Make the downloaded binary executable with `chmod +x agentville` and run `./agentville` from an X11 or Wayland desktop with OpenGL support. X11 also needs `libxkbcommon-x11.so.0`. On Debian or Ubuntu, install it with `sudo apt install libxkbcommon-x11-0`.
+- **Windows** — Run `agentville.exe` from a directory you trust. The 3D view uses the Microsoft Edge WebView2 Runtime.
+- **Linux** — Make the downloaded binary executable with `chmod +x agentville` and run `./agentville` from an X11 or Wayland desktop with OpenGL support. The default build links GTK 3 and WebKitGTK 4.1. On Debian or Ubuntu, install the runtime libraries with `sudo apt install libwebkit2gtk-4.1-0 libxkbcommon-x11-0`. For 3D, AgentVille uses X11 or an available XWayland display. A Wayland-only desktop uses 2D.
 
 Choose a build for the correct CPU and OS. Local packaging produces an ad hoc signed macOS bundle and an unsigned Windows executable. Operating systems may restrict unverified downloads. Verify the source and follow your organization's software policy.
 
+## Explore Town
+
+Select a resident, the meeting square, the office or the mailroom to open the native inspector. Use **Find in town** to locate a resident, drag to explore, and use the camera controls to rotate, zoom or reset. Search and status filters apply to Town and Operations. **Pause motion** leaves selections and controls available. Operations, minimized windows and native popups suspend the scene.
+
+If the child view cannot start, WebGL is unavailable or the scene reports a failure, the illustrated 2D view takes over. Set `AGENTVILLE_2D=1` before launching to skip the webview. The default Linux executable still requires its linked libraries. For a binary without webview dependencies, build with `cargo build --release --locked --no-default-features`.
+
+The app embeds `town3d/index.html` at compile time. No server, remote assets, Node.js or npm are needed to build or run AgentVille. The scene receives project and selection IDs, pause state, resident IDs, names, roles, statuses, venues and visibility, plus the latest mail ID and endpoints. Instructions, task text, messages, credentials and project files stay outside the scene. The only supported responses are readiness, failure and selection of a visible resident or venue.
+
 ## Build and test
 
-Install stable Rust with Cargo and a native C compiler for bundled SQLite. Use Xcode Command Line Tools on macOS, Visual Studio C++ Build Tools with the Windows SDK on Windows or a C toolchain and pkg-config on Linux. The GUI uses eframe, egui and Glow. SQLite is embedded.
+Install stable Rust with Cargo and a native C compiler for bundled SQLite. Use Xcode Command Line Tools on macOS, Visual Studio C++ Build Tools with the Windows SDK on Windows or a C toolchain and pkg-config on Linux. On Debian or Ubuntu, install `libwebkit2gtk-4.1-dev`, `libgtk-3-dev` and `libxkbcommon-x11-0` for the default build. The GUI uses eframe, egui, Glow and Wry. SQLite is embedded. Windows packaging assumes MSVC, which links the WebView2 loader statically. For a Windows GNU build, place the matching architecture’s `WebView2Loader.dll` from the locked `webview2-com-sys` build output beside the executable.
 
 ```sh
 cargo test --locked
@@ -123,7 +131,7 @@ Each run pins the saved revision, selected resident IDs, roles, models and Chief
 
 ## Direct work
 
-Select Ada's house, enter an objective and choose **Run now**. Switch to Operations to see the same task. A direct resident simulation lasts eight seconds and produces a local summary. It never runs a model, edits code or executes tools. **Steer** redirects an active simulation. **Queue** saves an item until you select **Start next**. Stop clears the queue. There are two turn slots across projects, at most one live. Unknown outcomes reserve their slot.
+Select Ada, enter an objective and choose **Run now**. Switch to Operations to see the same task. A direct resident simulation lasts eight seconds and produces a local summary. It never runs a model, edits code or executes tools. **Steer** redirects an active simulation. **Queue** saves an item until you select **Start next**. Stop clears the queue. There are two turn slots across projects, at most one live. Unknown outcomes reserve their slot.
 
 - **Project settings** creates additional towns and edits shared notes. Select a resident and expand **Edit agent** for role instructions, private notes, instance and model. Check Chief on a replacement to transfer the role atomically.
 - Outside team workflows, **Mail** records local messages with human-selected sender labels and read receipts. **Town center** records invitations, busy participants and a human decision. **Office pods** supports two boards per town, up to three members each, with additional boards waiting in order. These actions never prompt a provider.

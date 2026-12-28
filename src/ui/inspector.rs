@@ -114,31 +114,65 @@ impl App {
     fn resident(&mut self, ui: &mut Ui, p: &Value, a: &Value, conn: &Value) {
         let sim = a["provider"] == "sim";
         let mcp = a["transport"] == "mcp";
-        small(
-            ui,
-            if a["chief"] == true {
-                "TEAM  /  CHIEF"
-            } else {
-                "TEAM  /  RESIDENT"
-            },
-        );
-        heading(ui, s(a, "name"));
-        ui.label(format!(
-            "{}   ·   {}",
-            s(a, "role"),
-            s(a, "status").to_uppercase()
-        ));
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(46., 46.), egui::Sense::hover());
+            let center = r.center();
+            let painter = ui.painter();
+            painter.circle_filled(center, 23., SLATE);
+            let initial = s(a, "name")
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_uppercase()
+                .to_string();
+            painter.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                initial,
+                egui::FontId::proportional(22.),
+                PAPER,
+            );
+            let dot = center + egui::vec2(16., 16.);
+            painter.circle_filled(dot, 7., PAPER);
+            painter.circle_filled(
+                dot,
+                5.,
+                if attention(a) {
+                    RUST
+                } else if busy(a) {
+                    TEAL
+                } else {
+                    MUTED
+                },
+            );
+            ui.add_space(4.);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.;
+                small(
+                    ui,
+                    if a["chief"] == true {
+                        "TEAM  /  CHIEF"
+                    } else {
+                        "TEAM  /  RESIDENT"
+                    },
+                );
+                heading(ui, s(a, "name"));
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(s(a, "role"));
+            ui.label(
+                RichText::new(format!(" ·  {}", s(a, "status").to_uppercase()))
+                    .size(12.)
+                    .color(if attention(a) { RUST } else { TEAL }),
+            );
+        });
         small(
             ui,
             if sim {
                 "Offline simulator  /  local".to_owned()
             } else {
-                format!(
-                    "{}  /  {}\n{}",
-                    s(a, "provider"),
-                    s(a, "model"),
-                    s(a, "threadId")
-                )
+                format!("{}  /  {}", s(a, "provider"), s(a, "model"))
             },
         );
         if let Some(err) = a["roleError"].as_str() {
@@ -204,16 +238,17 @@ impl App {
             {
                 self.dispatch(p, a, "steer", text, &key);
             }
-        });
-        ui.horizontal_wrapped(|ui|{
-            if danger(ui,if sim{"Stop"}else if mcp{"Stop run"}else{"Stop locally"}){
-                self.send(json!({"type":"stop","agent":a["id"],"attempt":a["attempt"]}),"");
+            let stop = if sim { "Stop" } else if mcp { "Stop run" } else { "Stop locally" };
+            if danger(ui, stop) {
+                self.send(json!({"type":"stop","agent":a["id"],"attempt":a["attempt"]}), "");
             }
-            if a["status"]=="unknown"&&ui.button("Reconcile").clicked(){
-                let body=format!(
+            if a["status"] == "unknown" && ui.button("Reconcile").clicked() {
+                let body = format!(
                     "Confirm you checked {} in T3, stopped any remaining work and reviewed side effects. \
-                     AgentVille will verify the thread is idle.",s(a,"name"));
-                self.confirm(json!({"type":"reconcile","agent":a["id"],"attempt":a["attempt"]}),"","Reconcile",body);
+                     AgentVille will verify the thread is idle.", s(a,"name"));
+                self.confirm(
+                    json!({"type":"reconcile","agent":a["id"],"attempt":a["attempt"]}),
+                    "", "Reconcile", body);
             }
         });
         let q = rows(a, "queue");
@@ -240,6 +275,10 @@ impl App {
             return;
         }
         egui::CollapsingHeader::new("Edit agent").show(ui, |ui| {
+            small(ui, format!("roles/{}", s(a, "roleFile")));
+            if !s(a, "threadId").is_empty() {
+                small(ui, format!("Thread  ·  {}", s(a, "threadId")));
+            }
             self.editor(ui, a, conn);
             if a["chief"] != true && danger(ui, "Remove resident") {
                 self.confirm(
@@ -253,7 +292,6 @@ impl App {
                 );
             }
         });
-        small(ui, format!("roles/{}", s(a, "roleFile")));
     }
     pub(super) fn dispatch(&mut self, p: &Value, a: &Value, kind: &str, text: &str, key: &str) {
         let cmd = json!({"type":kind,"agent":a["id"],"text":text,"contextId":a["contextId"],"runId":a["runId"]});
