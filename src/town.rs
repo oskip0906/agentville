@@ -8,10 +8,10 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
 
-const INK: Color32 = Color32::from_rgb(39, 77, 73);
-const MUTED: Color32 = Color32::from_rgb(68, 94, 82);
-const TEAL: Color32 = Color32::from_rgb(40, 119, 106);
-const CREAM: Color32 = Color32::from_rgb(255, 251, 239);
+const INK: Color32 = crate::ui::INK;
+const MUTED: Color32 = crate::ui::MUTED;
+const TEAL: Color32 = crate::ui::TEAL;
+const CREAM: Color32 = crate::ui::PAPER;
 
 fn field<'a>(value: &'a Value, key: &str, fallback: &'a str) -> &'a str {
     value
@@ -320,7 +320,7 @@ impl Motion {
     }
 }
 
-fn gathering(run: &Value, id: &str) -> bool {
+pub(crate) fn gathering(run: &Value, id: &str) -> bool {
     match s(run, "phase") {
         "meeting" => collab::attending(run, id),
         "pod" => collab::at_pod(run, id),
@@ -356,6 +356,40 @@ fn envelope(p: &egui::Painter, from: Pos2, to: Pos2, t: f32) {
     p.circle_filled(center, 3., Color32::from_rgb(193, 80, 55));
 }
 
+pub(crate) fn active_run(project: &Value) -> &Value {
+    collab::current(project)
+        .filter(|r| r["status"] == "running")
+        .unwrap_or(&Value::Null)
+}
+
+pub(crate) fn visible(a: &Value, run: &Value, filter: &str, status_filter: usize) -> bool {
+    matches(a, filter)
+        && if collab::member(run, s(a, "id")) {
+            status_filter <= 1
+        } else {
+            let status = s(a, "status");
+            match status_filter {
+                1 => matches!(status, "running" | "queued" | "waiting"),
+                2 => matches!(status, "idle" | "stopped"),
+                3 => matches!(status, "blocked" | "waiting" | "unknown"),
+                _ => true,
+            }
+        }
+}
+
+pub(crate) fn display_status<'a>(agent: &'a Value, run: &'a Value) -> &'a str {
+    let id = s(agent, "id");
+    if !collab::member(run, id) {
+        field(agent, "status", "idle")
+    } else if run["actor"] == id {
+        "turn"
+    } else if gathering(run, id) {
+        s(run, "phase")
+    } else {
+        "team"
+    }
+}
+
 /// Render a project neighbourhood or its compact operations roster.
 /// The caller owns selection, playback controls and the surrounding application chrome.
 pub fn show(
@@ -367,40 +401,12 @@ pub fn show(
     filter: &str,
     status_filter: usize,
 ) {
-    let run = collab::current(project)
-        .filter(|r| r["status"] == "running")
-        .unwrap_or(&Value::Null);
+    let run = active_run(project);
     let dt = motion.tick(ui.input(|i| i.time), run);
-    let agents: Vec<&Value> = project
-        .get("agents")
-        .and_then(Value::as_array)
-        .map(|v| {
-            v.iter()
-                .filter(|a| {
-                    let on_team = collab::member(run, s(a, "id"));
-                    matches(a, filter)
-                        && if on_team {
-                            status_filter <= 1
-                        } else {
-                            match status_filter {
-                                1 => matches!(
-                                    field(a, "status", ""),
-                                    "running" | "queued" | "waiting"
-                                ),
-                                2 => matches!(field(a, "status", ""), "idle" | "stopped"),
-                                3 => {
-                                    matches!(
-                                        field(a, "status", ""),
-                                        "blocked" | "waiting" | "unknown"
-                                    )
-                                }
-                                _ => true,
-                            }
-                        }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let agents: Vec<_> = rows(project, "agents")
+        .iter()
+        .filter(|a| visible(a, run, filter, status_filter))
+        .collect();
     if agents.is_empty() {
         ui.label("No residents match this filter.");
         return;
@@ -606,17 +612,7 @@ pub fn show(
                 let active = *selected == id;
                 let on_team = collab::member(run, id);
                 let actor = run["actor"] == id;
-                let status = if on_team {
-                    if actor {
-                        "turn"
-                    } else if gathering(run, id) {
-                        s(run, "phase")
-                    } else {
-                        "team"
-                    }
-                } else {
-                    field(a, "status", "idle")
-                };
+                let status = display_status(a, run);
                 let index = crate::engine::rows(project, "agents")
                     .iter()
                     .position(|other| other["id"] == id)
@@ -889,13 +885,13 @@ fn roster(ui: &mut egui::Ui, project: &Value, agents: &[&Value], selected: &mut 
                 r,
                 10.,
                 if *selected == id {
-                    Color32::from_rgb(222, 240, 226)
+                    crate::ui::SOFT
                 } else {
                     CREAM
                 },
             );
             if *selected == id || response.hovered() {
-                p.rect_stroke(r, 10., Stroke::new(1.5_f32, TEAL), egui::StrokeKind::Inside);
+                p.rect_stroke(r, 10., Stroke::new(2.0_f32, TEAL), egui::StrokeKind::Inside);
             }
             let pt = |x, y| r.min + Vec2::new(x, y);
             let left = (width * 0.34).min(230.);

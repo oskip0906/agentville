@@ -283,7 +283,7 @@ impl App {
                 self.selected = "workflow".into();
             }
             if b.is_null() {
-                ui.strong("Set a shared objective and choose your team");
+                ui.add(egui::Label::new("Set the objective and choose a team").truncate());
                 return;
             }
             if active(p) {
@@ -328,21 +328,17 @@ impl App {
                     }
                 )
             };
+            let summary = format!("r{} · {status}", b["revision"]);
+            let objective = s(b, "objective").replace(['\n', '\r'], " ");
             ui.add(
                 egui::Label::new(
-                    RichText::new(format!("r{} · {status}", b["revision"]))
+                    RichText::new(format!("{summary}  ·  {objective}"))
                         .size(13.)
                         .color(TEAL),
                 )
                 .truncate(),
-            );
-            ui.add(
-                egui::Label::new(
-                    RichText::new(s(b, "objective").replace(['\n', '\r'], " ")).strong(),
-                )
-                .truncate(),
             )
-            .on_hover_text(format!("{}\n{}", describe(b), team(b)));
+            .on_hover_text(format!("{summary}\n{}\n{}", describe(b), team(b)));
         });
     }
 

@@ -1,6 +1,11 @@
 mod coding;
 pub(crate) mod collaboration;
 mod inspector;
+#[cfg(all(
+    feature = "town3d",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub(crate) mod scene;
 mod workflows;
 
 use crate::{
@@ -18,13 +23,15 @@ use std::{
 };
 use uuid::Uuid;
 
-const INK: Color32 = Color32::from_rgb(28, 66, 65);
-const TEAL: Color32 = Color32::from_rgb(23, 104, 94);
-const PAPER: Color32 = Color32::from_rgb(255, 253, 245);
-const IVORY: Color32 = Color32::from_rgb(246, 245, 232);
-const SOFT: Color32 = Color32::from_rgb(223, 239, 228);
+pub(crate) const INK: Color32 = Color32::from_rgb(33, 48, 59);
+const SLATE: Color32 = Color32::from_rgb(30, 48, 59);
+const EDGE: Color32 = Color32::from_rgb(212, 215, 208);
+pub(crate) const TEAL: Color32 = Color32::from_rgb(23, 104, 94);
+pub(crate) const PAPER: Color32 = Color32::from_rgb(255, 253, 245);
+const IVORY: Color32 = Color32::from_rgb(241, 239, 232);
+pub(crate) const SOFT: Color32 = Color32::from_rgb(226, 239, 234);
 const RUST: Color32 = Color32::from_rgb(160, 62, 41);
-const MUTED: Color32 = Color32::from_rgb(80, 106, 98);
+pub(crate) const MUTED: Color32 = Color32::from_rgb(84, 101, 111);
 
 pub fn icon() -> egui::IconData {
     let mut rgba = Vec::new();
@@ -60,12 +67,12 @@ fn theme(ctx: &egui::Context) {
     v.window_fill = PAPER;
     v.extreme_bg_color = Color32::WHITE;
     v.override_text_color = Some(INK);
-    v.selection.bg_fill = Color32::from_rgb(166, 215, 197);
+    v.selection.bg_fill = Color32::from_rgb(193, 225, 214);
     v.selection.stroke = Stroke::new(1.0_f32, INK);
-    v.widgets.inactive.weak_bg_fill = SOFT;
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(196, 226, 210);
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(181, 202, 187));
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(211, 220, 200));
+    v.widgets.inactive.weak_bg_fill = PAPER;
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(216, 235, 228);
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(186, 199, 196));
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, EDGE);
     ctx.set_visuals(v);
     ctx.style_mut(|style| {
         style.spacing.item_spacing = egui::vec2(8., 8.);
@@ -176,6 +183,11 @@ pub struct App {
     state: Arc<Value>,
     selected: String,
     operations: bool,
+    #[cfg(all(
+        feature = "town3d",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
+    scene: Option<scene::Scene>,
     motion: town::Motion,
     search: String,
     filter: usize,
@@ -196,6 +208,13 @@ impl App {
             state: Arc::new(Value::Null),
             selected: String::new(),
             operations: false,
+            #[cfg(all(
+                feature = "town3d",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
+            scene: std::env::var_os("AGENTVILLE_2D")
+                .is_none()
+                .then(scene::Scene::default),
             motion: town::Motion::default(),
             search: String::new(),
             filter: 0,
@@ -277,29 +296,41 @@ impl App {
     }
     fn header(&mut self, ctx: &egui::Context, p: &Value) {
         egui::TopBottomPanel::top("navigation")
-            .frame(egui::Frame::new().fill(PAPER).inner_margin(14))
+            .frame(
+                egui::Frame::new()
+                    .fill(SLATE)
+                    .inner_margin(egui::Margin::symmetric(16, 11)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(34., 34.), egui::Sense::hover());
+                    // The gables echo the town's roof line at small sizes.
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(36., 34.), egui::Sense::hover());
                     let painter = ui.painter();
-                    painter.rect_filled(r, 9., TEAL);
                     let pt = |x, y| r.min + egui::vec2(x, y);
-                    painter.add(egui::Shape::line(
-                        vec![pt(5., 18.), pt(17., 7.), pt(29., 18.)],
-                        Stroke::new(3.0_f32, Color32::from_rgb(255, 184, 107)),
-                    ));
-                    painter.rect_filled(
-                        egui::Rect::from_min_max(pt(9., 17.), pt(25., 27.)),
-                        1.,
-                        PAPER,
-                    );
-                    painter.rect_filled(
-                        egui::Rect::from_min_max(pt(15., 20.), pt(19., 28.)),
-                        1.,
-                        TEAL,
-                    );
-                    ui.label(RichText::new("AgentVille").size(22.).strong());
-                    ui.add_space(5.);
+                    for (x, y, color) in [
+                        (1., 13., Color32::from_rgb(116, 185, 169)),
+                        (19., 10., Color32::from_rgb(238, 176, 107)),
+                        (10., 3., PAPER),
+                    ] {
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                pt(x, 30.),
+                                pt(x, y + 7.),
+                                pt(x + 8., y),
+                                pt(x + 16., y + 7.),
+                                pt(x + 16., 30.),
+                            ],
+                            color,
+                            Stroke::new(2.0_f32, SLATE),
+                        ));
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(pt(x + 6., y + 9.), pt(x + 10., y + 14.)),
+                            0.,
+                            SLATE,
+                        );
+                    }
+                    ui.label(RichText::new("AgentVille").color(PAPER).size(22.).strong());
+                    ui.add_space(8.);
                     let state = self.state.clone();
                     egui::ComboBox::from_id_salt("projects")
                         .width(120.)
@@ -315,9 +346,31 @@ impl App {
                                 }
                             }
                         });
-                    ui.separator();
-                    ui.selectable_value(&mut self.operations, false, "Town");
-                    ui.selectable_value(&mut self.operations, true, "Operations");
+                    ui.add_space(8.);
+                    for (operations, label) in [(false, "Town"), (true, "Operations")] {
+                        let active = self.operations == operations;
+                        let button = egui::Button::new(RichText::new(label).strong().color(PAPER))
+                            .fill(if active { TEAL } else { SLATE })
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if active {
+                                    Color32::from_rgb(104, 172, 155)
+                                } else {
+                                    SLATE
+                                },
+                            ));
+                        let response = ui.add(button);
+                        if response.hovered() || response.has_focus() {
+                            ui.painter().hline(
+                                response.rect.x_range(),
+                                response.rect.bottom(),
+                                Stroke::new(2.0_f32, PAPER),
+                            );
+                        }
+                        if response.clicked() {
+                            self.operations = operations;
+                        }
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if danger(ui, "Stop project") {
                             let body = format!(
@@ -327,38 +380,147 @@ impl App {
                             );
                             self.confirm(json!({"type":"stopAll"}), "", "Stop project", body);
                         }
+                        let motion = if self.motion.paused {
+                            "Resume motion"
+                        } else {
+                            "Pause motion"
+                        };
                         if ui
-                            .button(if self.motion.paused {
-                                "Resume motion"
-                            } else {
-                                "Pause motion"
-                            })
+                            .add(
+                                egui::Button::new(RichText::new(motion).color(PAPER))
+                                    .fill(Color32::from_rgb(52, 72, 83))
+                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(100, 120, 130))),
+                            )
                             .clicked()
                         {
                             self.motion.paused = !self.motion.paused;
                         }
                         if ui.available_width() > 105. {
-                            small(
-                                ui,
-                                if self.discovering {
-                                    "Checking T3…"
-                                } else if state["connection"]["online"] == true {
-                                    "T3 discovered"
+                            let status = if self.discovering {
+                                "Checking T3…"
+                            } else if state["connection"]["online"] == true {
+                                "T3 discovered"
+                            } else {
+                                "T3 offline"
+                            };
+                            ui.label(
+                                RichText::new(status)
+                                    .size(12.)
+                                    .color(Color32::from_rgb(197, 212, 214)),
+                            );
+                            let (dot, _) =
+                                ui.allocate_exact_size(egui::vec2(8., 8.), egui::Sense::hover());
+                            ui.painter().circle_filled(
+                                dot.center(),
+                                3.5,
+                                if state["connection"]["online"] == true {
+                                    Color32::from_rgb(116, 202, 167)
                                 } else {
-                                    "T3 offline"
+                                    Color32::from_rgb(174, 186, 192)
                                 },
                             );
                         }
                     });
                 });
-                self.workflow_banner(ui, p);
+            });
+        egui::TopBottomPanel::top("brief")
+            .frame(
+                egui::Frame::new()
+                    .fill(PAPER)
+                    .inner_margin(egui::Margin::symmetric(16, 8)),
+            )
+            .show(ctx, |ui| {
+                let compact = ui.available_width() < 1030.;
+                ui.horizontal(|ui| {
+                    let hot =
+                        ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
+                    let search = ui.add(
+                        egui::TextEdit::singleline(&mut self.search)
+                            .hint_text(if compact {
+                                "Find a resident…"
+                            } else if cfg!(target_os = "macos") {
+                                "Find a resident…    ⌘ K"
+                            } else {
+                                "Find a resident…    Ctrl K"
+                            })
+                            .margin(egui::Margin::symmetric(10, 7))
+                            .desired_width(if compact { 134. } else { 212. }),
+                    );
+                    if hot {
+                        search.request_focus();
+                    }
+                    egui::ComboBox::from_id_salt("filter")
+                        .width(if compact { 100. } else { 120. })
+                        .show_index(ui, &mut self.filter, 4, |i| {
+                            ["Everyone", "Active", "Resting", "Needs you"][i]
+                        });
+                    if ui
+                        .button(if compact {
+                            "Settings"
+                        } else {
+                            "Project settings"
+                        })
+                        .clicked()
+                    {
+                        self.selected = "settings".into();
+                    }
+                    if ui.button("+ Add agent").clicked() {
+                        self.selected = "new".into();
+                    }
+                    ui.separator();
+                    self.workflow_banner(ui, p);
+                });
             });
     }
     fn footer(&mut self, ctx: &egui::Context, p: &Value) {
         egui::TopBottomPanel::bottom("activity")
-            .frame(egui::Frame::new().fill(PAPER).inner_margin(10))
+            .frame(
+                egui::Frame::new()
+                    .fill(PAPER)
+                    .inner_margin(egui::Margin::symmetric(16, 8)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    let compact = ui.available_width() < 1030.;
+                    let unread = rows(p, "mail")
+                        .iter()
+                        .filter(|m| m["read"] == false)
+                        .count();
+                    let open = rows(p, "meetings")
+                        .iter()
+                        .filter(|m| m["decision"] == "")
+                        .count();
+                    let labels = if let Some(run) = collaboration::current(p) {
+                        collaboration::navigation(run)
+                    } else if compact {
+                        [
+                            ("mail", format!("Mail  ·  {unread} unread")),
+                            ("meeting", format!("Center  ·  {open} open")),
+                            ("pod", format!("Pods  ·  {}", rows(p, "pods").len())),
+                        ]
+                    } else {
+                        [
+                            ("mail", format!("Mailroom  ·  {unread} unread")),
+                            ("meeting", format!("Town center  ·  {open} open")),
+                            ("pod", format!("Office pods  ·  {}", rows(p, "pods").len())),
+                        ]
+                    };
+                    for (key, label) in labels {
+                        if ui
+                            .selectable_label(
+                                self.selected == key,
+                                RichText::new(label).color(if self.selected == key {
+                                    TEAL
+                                } else {
+                                    INK
+                                }),
+                            )
+                            .clicked()
+                        {
+                            self.selected = key.into();
+                        }
+                    }
+                    ui.separator();
                     let count = rows(p, "agents").iter().filter(|a| attention(a)).count();
                     if ui.button(format!("Needs you  ·  {count}")).clicked() {
                         self.filter = 3;
@@ -368,6 +530,7 @@ impl App {
                     if ui.button("Activity").clicked() {
                         self.selected = "events".into();
                     }
+                    ui.separator();
                     if let Some((text, at, error)) = &self.notice
                         && (*error || at.elapsed() < Duration::from_secs(3))
                     {
@@ -382,6 +545,16 @@ impl App {
                         );
                         if close {
                             self.notice = None;
+                        }
+                    } else if (self.filter != 0 || !self.search.is_empty())
+                        && !rows(p, "agents").iter().any(|a| {
+                            town::visible(a, town::active_run(p), &self.search, self.filter)
+                        })
+                    {
+                        small(ui, "No matches");
+                        if ui.button("Clear filters").clicked() {
+                            self.search.clear();
+                            self.filter = 0;
                         }
                     } else {
                         let activity = if let Some(run) =
@@ -405,55 +578,16 @@ impl App {
             });
     }
     fn workspace(&mut self, ui: &mut Ui, p: &Value) {
-        ui.horizontal_wrapped(|ui| {
-            let hot = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
-            let search = ui.add(
-                egui::TextEdit::singleline(&mut self.search)
-                    .hint_text("Find a resident…    Ctrl K")
-                    .desired_width(180.),
-            );
-            if hot {
-                search.request_focus();
-            }
-            egui::ComboBox::from_id_salt("filter")
-                .width(115.)
-                .show_index(ui, &mut self.filter, 4, |i| {
-                    ["Everyone", "Active", "Resting", "Needs you"][i]
-                });
-            if ui.button("Project settings").clicked() {
-                self.selected = "settings".into();
-            }
-            if primary(ui, "+ Add agent") {
-                self.selected = "new".into();
-            }
-        });
-        ui.add_space(3.);
-        ui.horizontal_wrapped(|ui| {
-            let unread = rows(p, "mail")
-                .iter()
-                .filter(|m| m["read"] == false)
-                .count();
-            let open = rows(p, "meetings")
-                .iter()
-                .filter(|m| m["decision"] == "")
-                .count();
-            let labels = if let Some(run) = collaboration::current(p) {
-                small(ui, collaboration::runtime(&run["brief"]));
-                collaboration::navigation(run)
-            } else {
-                [
-                    ("mail", format!("Mailroom  ·  {unread} unread")),
-                    ("meeting", format!("Town center  ·  {open} open")),
-                    ("pod", format!("Office pods  ·  {}", rows(p, "pods").len())),
-                ]
-            };
-            for (key, label) in labels {
-                if ui.selectable_label(self.selected == key, label).clicked() {
-                    self.selected = key.into();
-                }
-            }
-        });
-        ui.add_space(3.);
+        #[cfg(all(
+            feature = "town3d",
+            any(target_os = "linux", target_os = "macos", windows)
+        ))]
+        if !self.operations
+            && let Some(scene) = &mut self.scene
+        {
+            scene.reserve(ui);
+            return;
+        }
         town::show(
             ui,
             p,
@@ -570,14 +704,23 @@ impl App {
                     });
             });
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(IVORY).inner_margin(16))
+            .frame(
+                egui::Frame::new()
+                    .fill(IVORY)
+                    .inner_margin(egui::Margin::symmetric(10, 10)),
+            )
             .show(ctx, |ui| self.workspace(ui, p));
         self.modal(ctx);
     }
 }
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.draw(ctx);
+        #[cfg(all(
+            feature = "town3d",
+            any(target_os = "linux", target_os = "macos", windows)
+        ))]
+        self.sync_scene(ctx, _frame);
     }
 }
 

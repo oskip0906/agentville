@@ -90,7 +90,7 @@ function start() {
         if (Math.abs(p.x) > 0.8 || Math.abs(p.y) > 0.8 || Math.abs(p.z) > 1) controls.focus(a)
       }
     }
-    pins.update(items, state.selected)
+    pins.update(items, state.selected, changed)
     invalidate()
   }
   function schedule() {

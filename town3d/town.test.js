@@ -5,6 +5,38 @@ import * as T from 'three'
 import { village } from './src/village.js'
 import { residents } from './src/residents.js'
 import { placeLabel, position } from './src/layout.js'
+import { bindPin } from './src/controls.js'
+
+test('a moving pin keeps a stationary press without activating twice or after cancellation', () => {
+  let clicks = 0
+  const button = { isConnected: true, setPointerCapture(id) { this.captured = id } }
+  bindPin(button, () => clicks++)
+  const down = { pointerId: 7, button: 0, isPrimary: true, clientX: 80, clientY: 90, offsetY: 12 }
+  const release = () => {
+    button.onpointerup({ ...down, offsetY: -100 })
+    button.onclick({ detail: 1 })
+  }
+  button.onpointerdown(down)
+  assert.equal(button.captured, 7)
+  release()
+  assert.equal(clicks, 1)
+
+  for (const cancel of ['onpointercancel', 'onlostpointercapture']) {
+    button.onpointerdown(down)
+    button[cancel](down)
+    release()
+  }
+  button.onpointerdown(down)
+  button.onpointermove({ ...down, clientX: 120 })
+  release()
+  button.onpointerdown(down)
+  button.isConnected = false
+  release()
+  assert.equal(clicks, 1)
+  button.isConnected = true
+  button.onclick({ detail: 0 })
+  assert.equal(clicks, 2)
+})
 
 test('single offline classic script, explicit host insertion point and bundled license', () => {
   const html = readFileSync(new URL('index.html', import.meta.url), 'utf8')

@@ -251,6 +251,13 @@ fn main() -> Result<()> {
             .with_inner_size([1260., 830.])
             .with_min_inner_size([900., 590.])
             .with_icon(ui::icon()),
+        #[cfg(all(target_os = "linux", feature = "town3d"))]
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::x11::EventLoopBuilderExtX11;
+            if ui::scene::prefer_x11() {
+                builder.with_x11();
+            }
+        })),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
