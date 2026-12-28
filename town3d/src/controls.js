@@ -6,6 +6,35 @@ const icons = {
   pod: 'M4 21V3h12v18M16 9h5v12H2M8 7h4m-4 4h4m-4 4h4',
   mail: 'M2 5h20v14H2z M2 5l10 8L22 5',
 }
+
+// A workflow update can move a label out from under a stationary pointer.
+// Measure the gesture in viewport coordinates, independent of the label.
+export function bindPin(button, activate) {
+  let press
+  const moved = (e) => Math.hypot(e.clientX - press.clientX, e.clientY - press.clientY) >= 4
+  button.onpointerdown = (e) => {
+    if (!e.isPrimary || e.button !== 0) return
+    button.setPointerCapture(e.pointerId)
+    press = e
+  }
+  button.onpointermove = (e) => {
+    if (press?.pointerId === e.pointerId && moved(e)) press = null
+  }
+  button.onpointercancel = button.onlostpointercapture = (e) => {
+    if (press?.pointerId === e.pointerId) press = null
+  }
+  button.onpointerup = (e) => {
+    if (press?.pointerId !== e.pointerId) return
+    const tap = !moved(e)
+    press = null
+    if (tap && button.isConnected) activate()
+  }
+  // Pointer activation already happened on release. Keep keyboard and AT clicks.
+  button.onclick = (e) => {
+    if (e.detail === 0 && button.isConnected) activate()
+  }
+}
+
 export function labels(select) {
   const pins = document.querySelector('#pins')
   const menu = document.querySelector('#people')
@@ -18,7 +47,7 @@ export function labels(select) {
   function createPin({ id, model }) {
     const button = document.createElement('button')
     button.dataset.id = id
-    button.onclick = () => select(id, false)
+    bindPin(button, () => select(id, false))
     const badge = model ? document.createElement('i') : null
     if (badge) button.append(badge)
     else {
