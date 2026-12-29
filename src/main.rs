@@ -6,6 +6,8 @@ mod companion;
 mod desktop_cli;
 mod engine;
 pub mod memory;
+#[allow(dead_code)]
+pub(crate) mod portable;
 pub mod runtime;
 mod sandbox;
 mod store;
