@@ -143,8 +143,11 @@ export function labels(select) {
         entry.y = Math.floor(head.top) - (active ? 8 : 6)
       }
     }
-    for (const { pin: { button }, a, x, y, w, h, visible } of labels) {
-      const box = visible && placeLabel(x, y, w, h, innerWidth, innerHeight, taken, !a.model)
+    for (const { pin: { button }, a, active, x, y, w, h, visible } of labels) {
+      const box = visible && placeLabel(x, y, w, h, innerWidth, innerHeight, taken, {
+        landmark: !a.model,
+        selected: active,
+      })
       button.style.visibility = box ? 'visible' : 'hidden'
       if (box) button.style.transform = 'translate(' + box.left + 'px,' + box.top + 'px)'
     }

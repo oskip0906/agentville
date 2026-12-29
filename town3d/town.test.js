@@ -226,9 +226,36 @@ test('keyboard orbit, pan, zoom limits and reset match the camera strip', (t) =>
 test('the compact map separates Mailroom and Meeting square as their anchors converge', () => {
   for (const mailX of [111, 166, 194, 295]) {
     const taken = []
-    const meeting = placeLabel(295, 155, 143, 28, 576, 456, taken, true)
-    const mail = placeLabel(mailX, 131, 103, 28, 576, 456, taken, true)
+    const meeting = placeLabel(295, 155, 143, 28, 576, 456, taken, { landmark: true })
+    const mail = placeLabel(mailX, 131, 103, 28, 576, 456, taken, { landmark: true })
     assert.ok(meeting && mail)
     assert.ok(mail.right + 12 <= meeting.left || mail.bottom + 12 <= meeting.top)
+  }
+})
+
+test('only a selected resident can reach above a crowded office pod', () => {
+  // Head centers in the default 1076 × 762 camera view, in pod seating order.
+  const centers = [
+    [760, 377], [755, 390], [750, 403], [745, 416], [739, 430], [733, 445], [728, 460], [722, 475],
+    [736, 373], [730, 385], [725, 398], [719, 412], [713, 426], [707, 440], [701, 455], [694, 470],
+  ]
+  for (const count of [4, 12, 16]) {
+    for (let i = 0; i < count; i++) {
+      const heads = centers.slice(0, count).map(([x, y], index) => {
+        const r = index === i ? 10 : 5
+        return { left: x - r, right: x + r, top: y - r, bottom: y + r }
+      })
+      const place = (selected) =>
+        placeLabel(centers[i][0], heads[i].top - 8, 134, 28, 1076, 762, [...heads], { selected })
+      const ordinary = place(false)
+      const active = place(true)
+      if (count >= 12 && (i === 6 || i === 7)) assert.equal(ordinary, undefined)
+      if (ordinary || count === 4) assert.deepEqual(active, ordinary)
+      assert.ok(active, 'seat ' + i + ' of ' + count)
+      assert.ok(active.top >= 8 && active.bottom <= 762 - 52)
+      for (const head of heads)
+        assert.ok(active.bottom + 6 <= head.top || active.top >= head.bottom + 6 ||
+          active.right + 6 <= head.left || active.left >= head.right + 6)
+    }
   }
 })
