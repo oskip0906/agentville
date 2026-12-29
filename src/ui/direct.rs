@@ -15,6 +15,78 @@ use accounts::Accounts;
 use coding::Team;
 use written::{History, Writing};
 
+fn show_choice(response: egui::Response, value: &str) {
+    if response.has_focus() {
+        response.show_tooltip_text(value);
+    } else {
+        response.on_hover_text(value);
+    }
+}
+
+fn hint(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).color(palette(ui.ctx()).muted));
+}
+
+fn sheet(c: Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(c.surface)
+        .stroke(Stroke::new(1.0_f32, c.border))
+        .inner_margin(16)
+        .corner_radius(10)
+}
+
+fn answer(ui: &mut Ui, label: &str, text: &str) {
+    let c = palette(ui.ctx());
+    sheet(c).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        heading(ui, label);
+        ui.label(RichText::new(text).color(c.ink).size(16.));
+    });
+}
+
+fn evidence(ui: &mut Ui, label: &str, text: &str) {
+    if !text.is_empty() {
+        egui::CollapsingHeader::new(RichText::new(label).heading().size(15.)).show(ui, |ui| {
+            ui.label(text);
+        });
+    }
+}
+
+pub(super) fn mode_switch(ui: &mut Ui, value: &mut bool, first: &str, second: &str) {
+    let c = palette(ui.ctx());
+    egui::Frame::new()
+        .fill(c.canvas)
+        .corner_radius(10)
+        .inner_margin(4)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                let width = (ui.available_width() - 4.) * 0.5;
+                for (mode, label) in [(false, first), (true, second)] {
+                    let button = if *value == mode {
+                        egui::Button::selectable(
+                            true,
+                            RichText::new(label).heading().size(15.).color(c.ink),
+                        )
+                        .fill(c.soft)
+                        .stroke(Stroke::new(1.0_f32, c.accent))
+                    } else {
+                        egui::Button::selectable(false, RichText::new(label).color(c.muted))
+                    };
+                    if ui.add_sized([width, 32.], button).clicked() {
+                        *value = mode;
+                    }
+                }
+            });
+        });
+}
+
+fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::window(&ctx.style())
+        .inner_margin(24)
+        .corner_radius(12)
+}
+
 #[derive(Default)]
 struct Draft {
     model: Option<Model>,
@@ -70,6 +142,8 @@ pub(super) struct Desk {
     review: Option<Request>,
     flight: Option<Flight>,
     edit_session: Uuid,
+    return_focus: Option<egui::Id>,
+    review_id: Uuid,
     pub team_open: bool,
     pub legacy: bool,
 }
@@ -89,6 +163,7 @@ impl Desk {
         }
         self.edit_session = Uuid::new_v4();
         self.review = None;
+        self.return_focus = None;
         self.team = Team::default();
         self.writing = Writing::default();
         self.drafts.clear();
@@ -153,7 +228,7 @@ impl Desk {
     pub fn toolbar(&mut self, ui: &mut Ui, selected: &mut String) {
         if let Some(f) = &self.flight {
             if f.stopping() {
-                ui.label(RichText::new("Stopping…").color(palette(ui.ctx()).ink));
+                ui.strong("Stopping…");
             } else {
                 if danger(ui, "Stop AI") {
                     f.stop();
@@ -181,7 +256,14 @@ impl Desk {
             } else {
                 format!("Accounts · {count}")
             };
-            if primary(ui, &label) {
+            let open = if count > 0 && !self.accounts.needs_login() {
+                ui.add(egui::Button::new(label).frame_when_inactive(false))
+                    .clicked()
+            } else {
+                primary(ui, &label)
+            };
+            if open {
+                self.return_focus = ui.memory(|m| m.focused());
                 self.accounts.open = true;
             }
         }
@@ -200,41 +282,50 @@ impl Desk {
     pub fn controls(&mut self, ui: &mut Ui, p: &Value, a: &Value) {
         let id = s(a, "id");
         if self.accounts.count() == 0 && !self.drafts.contains_key(id) {
-            egui::Frame::new()
-                .fill(palette(ui.ctx()).soft)
-                .inner_margin(12)
-                .corner_radius(9)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    title(ui, &format!("Work with {}", s(a, "name")));
-                    ui.label(
-                        "Use Connect AI above to give this resident a task, or try Simulator.",
-                    );
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.link("Written team").clicked() {
-                            self.team_open = true;
-                            self.written = true;
-                        }
-                        if ui.link("Coding team").clicked() {
-                            self.team_open = true;
-                            self.written = false;
-                        }
-                    });
-                    small(ui, "No setup needed to explore the simulator.");
-                });
+            let alternative = if a["provider"] == "sim" {
+                "try Simulator"
+            } else {
+                "use T3"
+            };
+            hint(
+                ui,
+                &format!(
+                    "Connect AI above to give {} a task, or {alternative}.",
+                    s(a, "name")
+                ),
+            );
         } else {
-            if self.flight.is_none() && self.accounts.count() == 0 {
-                small(ui, "Use Connect AI above to choose a model.");
-            }
             let draft = self.drafts.entry(id.into()).or_default();
-            title(ui, "Direct task");
             let mine = self
                 .flight
                 .as_ref()
                 .filter(|f| f.direct.as_deref() == Some(id));
-            ui.add_enabled_ui(self.flight.is_none(), |ui| {
-                self.accounts.choose(ui, &mut draft.model);
-            });
+            let mut steer = false;
+            if let Some(f) = mine {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(egui::Spinner::new().size(14.));
+                    if f.stopping() {
+                        ui.strong("Stopping…");
+                    } else {
+                        ui.strong("Running");
+                        if danger(ui, "Stop") {
+                            f.stop();
+                        }
+                        if !f.stopping() && primary(ui, "Steer") {
+                            f.stop();
+                            steer = true;
+                            draft.steering = true;
+                            draft.error =
+                                Some("Revise the task and review a replacement turn.".into());
+                        }
+                    }
+                });
+            } else if self.flight.is_some() {
+                hint(ui, "Finish or stop the current AI task first.");
+            } else if self.accounts.count() == 0 {
+                hint(ui, "Reconnect in the top bar to run another task.");
+            }
+            ui.strong("Task");
             let editor = ui.add(
                 egui::TextEdit::multiline(&mut draft.task)
                     .id_salt((self.edit_session, id))
@@ -243,6 +334,12 @@ impl Desk {
                     .hint_text("Give this resident a task…")
                     .margin(8.),
             );
+            if steer {
+                editor.request_focus();
+            }
+            ui.add_enabled_ui(self.flight.is_none(), |ui| {
+                self.accounts.choose(ui, &mut draft.model);
+            });
             if self.flight.is_none() {
                 if draft.history.available() {
                     ui.checkbox(&mut draft.include_previous, "Include recent conversation");
@@ -255,24 +352,7 @@ impl Desk {
                 }
             }
             let mut review = false;
-            if let Some(f) = mine {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spinner();
-                    if f.stopping() {
-                        ui.label("Stopping…");
-                    } else if danger(ui, "Stop") {
-                        f.stop();
-                    }
-                    if !f.stopping() && ui.button("Steer").clicked() {
-                        f.stop();
-                        editor.request_focus();
-                        draft.steering = true;
-                        draft.error = Some("Revise the task and review a replacement turn.".into());
-                    }
-                });
-            } else if self.flight.is_some() {
-                small(ui, "Finish or stop the current AI task first.");
-            } else {
+            if self.flight.is_none() {
                 ui.horizontal_wrapped(|ui| {
                     if self.accounts.count() > 0 {
                         review = primary(
@@ -301,13 +381,9 @@ impl Desk {
                 ui.colored_label(palette(ui.ctx()).danger, error);
             }
             if !draft.output.is_empty() {
-                title(ui, "Last reply");
-                ui.label(&draft.output);
+                answer(ui, "Last reply", &draft.output);
             }
-            small(
-                ui,
-                "Session only · one text reply per run. Edit saved role instructions below.",
-            );
+            hint(ui, "One reply per run · Session only");
             if review {
                 let goal = draft.task.clone();
                 let mut parts = vec![];
@@ -323,7 +399,7 @@ impl Desk {
                 match self.resident(p, id).and_then(|a| {
                     Request::new(p, vec![a], &goal, None)?.sharing(parts.join("\n\n"))
                 }) {
-                    Ok(r) => self.review = Some(r),
+                    Ok(r) => self.open_review(ui, r),
                     Err(e) => self.drafts.get_mut(id).unwrap().error = Some(e.to_string()),
                 }
             }
@@ -467,16 +543,25 @@ impl Desk {
         }
     }
 
-    fn review_body(&self, ui: &mut Ui, p: &Value, request: &Request) -> bool {
+    fn open_review(&mut self, ui: &Ui, request: Request) {
+        self.return_focus = ui.memory(|m| m.focused());
+        self.review_id = Uuid::new_v4();
+        self.review = Some(request);
+    }
+
+    fn review_body(&self, ui: &mut Ui, p: &Value, request: &Request, sharing: &str) -> bool {
         let kind = request.kind();
         let mut valid = true;
         egui::ScrollArea::vertical()
-            .id_salt("consent")
-            .max_height(ui.ctx().content_rect().height() * 0.45)
+            .id_salt(("consent", self.review_id))
+            .max_height((ui.ctx().content_rect().height() - 320.).clamp(120., 540.))
             .show(ui, |ui| {
-                title(ui, "Task");
+                ui.set_width(ui.available_width());
+                ui.label(sharing);
+                title(ui, "Task and selected context");
                 ui.label(request.input());
                 for (i, a) in request.residents.iter().enumerate() {
+                    ui.separator();
                     title(
                         ui,
                         &if kind != Kind::Direct {
@@ -504,10 +589,7 @@ impl Desk {
                 }
                 if request.files.is_some() {
                     title(ui, "Selected files");
-                    for (name, content) in &self.team.preview {
-                        ui.strong(name);
-                        ui.monospace(content);
-                    }
+                    coding::file_preview(ui, &self.team.preview);
                 }
             });
         valid
@@ -515,6 +597,11 @@ impl Desk {
 
     pub fn dialog(&mut self, ctx: &egui::Context, p: &Value) {
         if !self.modal() {
+            // Underlying widgets surrender focus while the last modal layer is active.
+            if let Some(id) = self.return_focus.take() {
+                ctx.memory_mut(|m| m.request_focus(id));
+                ctx.request_repaint();
+            }
             return;
         }
         if self.accounts.open {
@@ -525,27 +612,51 @@ impl Desk {
         let kind = request.kind();
         let mut ok = false;
         let mut cancel = false;
-        let response=egui::Modal::new(egui::Id::new("send_ai")).show(ctx,|ui|{
-            ui.set_width(590.);
-            heading(ui,match kind{Kind::Written=>"Review written team",Kind::Coding=>"Review coding team",Kind::Direct=>"Review direct task"});
-            ui.label(match kind{
-                Kind::Written=>"Up to four billable turns. All three models see the task and context below, team names and their own role. The writer sees the Chief’s assignment. The reviewer also sees the draft. The Chief sees all three steps to write the final answer.",
-                Kind::Coding=>
-                "Up to three billable turns. Each model receives the objective, selected files and its own role instructions. The builder sees the plan. The reviewer sees the diff and checks.",
-                Kind::Direct=>"One billable turn. Only the task, selected context and saved role instructions below go to this model.",
+        let opening = ctx.memory(|m| m.top_modal_layer().is_none());
+        let response = egui::Modal::new(egui::Id::new("send_ai"))
+            .frame(dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(620.);
+                let (label, cost, sharing) = match kind {
+                    Kind::Written => (
+                        "Review written team", "Up to 4 billable turns",
+                        "All three models see the task, selected context, team names and their own instructions. The writer sees the Chief’s assignment. The reviewer also sees the draft. The Chief uses all three steps for the final answer.",
+                    ),
+                    Kind::Coding => (
+                        "Review coding team", "Up to 3 billable turns",
+                        "Each model sees the task, selected files and its own instructions. The builder sees the plan. The reviewer sees the diff and checks.",
+                    ),
+                    Kind::Direct => (
+                        "Review direct task", "1 billable turn",
+                        "Only the task, selected context and saved role instructions below go to this model.",
+                    ),
+                };
+                heading(ui, label);
+                ui.strong(cost);
+                let c = palette(ctx);
+                let valid = sheet(c)
+                    .fill(c.canvas)
+                    .show(ui, |ui| self.review_body(ui, p, request, sharing))
+                    .inner;
+                ui.strong("Check for secrets. Filters can miss them.");
+                hint(ui, "Stop prevents further turns. The provider may still process a sent request.");
+                if request.residents.iter().any(|a| a.model.provider == crate::standalone::CHATGPT) {
+                    hint(ui, "Failed or interrupted ChatGPT turns end sign-in. Reconnect before retrying.");
+                }
+                ui.horizontal(|ui| {
+                    let back = ui.button("Cancel");
+                    if opening {
+                        back.request_focus();
+                    }
+                    cancel = back.clicked();
+                    ok = ui.add_enabled_ui(valid, |ui| {
+                        primary(ui, if kind == Kind::Direct { "Send & run" } else { "Send & run team" })
+                    }).inner;
+                });
             });
-            small(ui,"Review for secrets. Filters can miss them. Stop prevents further turns. The provider may still process a sent request.");
-            if request.residents.iter().any(|a|a.model.provider==crate::standalone::CHATGPT) {
-                small(ui,"A failed or interrupted ChatGPT turn discards the sign-in. Reconnect before retrying.");
-            }
-            let valid = self.review_body(ui,p,request);
-            ui.horizontal(|ui|{
-                cancel=ui.button("Cancel").clicked();
-                ok=ui.add_enabled_ui(valid,|ui|primary(ui,if kind!=Kind::Direct {"Send & run team"} else {"Send & run"})).inner;
-            });
-        });
         if ok {
             let request = self.review.take().unwrap();
+            self.return_focus = None;
             self.launch(ctx, request);
         } else if cancel || response.should_close() {
             self.review = None;
@@ -575,6 +686,115 @@ mod tests {
             abandoned: false,
         });
         (desk, tx)
+    }
+
+    pub(super) fn frame(
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        key: Option<egui::Key>,
+        mut draw: impl FnMut(&egui::Context),
+    ) -> HashMap<String, egui::Rect> {
+        let events = key
+            .into_iter()
+            .map(|key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            })
+            .collect();
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            },
+            &mut draw,
+        );
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|shape| {
+                if let egui::Shape::Text(t) = shape.shape {
+                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    if shape.clip_rect.contains_rect(rect) {
+                        return Some((t.galley.text().to_owned(), rect));
+                    }
+                }
+                None
+            })
+            .collect()
+    }
+
+    #[test]
+    fn active_controls_fit_compact_inspector_and_team_footer() {
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let size = egui::vec2(900., 590.);
+        let project = json!({"agents":[{"id":"a","name":"Ada"}]});
+        let (mut desk, _tx) = fixture(true);
+        let labels = frame(&ctx, size, None, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_width(272.);
+                desk.controls(ui, &project, &project["agents"][0]);
+            });
+        });
+        assert!(labels.contains_key("Stop") && labels.contains_key("Steer"));
+        let (mut desk, tx) = fixture(false);
+        desk.written = true;
+        desk.flight.as_mut().unwrap().kind = Kind::Written;
+        tx.send(Event::Progress(Update::Stage(3))).unwrap();
+        desk.poll(&ctx);
+        let labels = frame(&ctx, size, None, |ctx| {
+            egui::TopBottomPanel::top("navigation")
+                .exact_height(48.)
+                .show(ctx, |_| {});
+            desk.workbench(ctx, &project);
+        });
+        let stage = &desk.flight.as_ref().unwrap().stage;
+        assert!(labels.contains_key("Stop AI") && labels.contains_key(stage));
+        assert!(labels[stage].right() < 332. && labels[stage].bottom() < 590.);
+    }
+
+    #[test]
+    fn long_review_keeps_cancel_visible_and_escape_never_sends() {
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let size = egui::vec2(900., 590.);
+        let mut desk = Desk {
+            review: Some(Request {
+                goal: "Brief ".repeat(500),
+                context: "Previous answer ".repeat(500),
+                files: None,
+                residents: vec![
+                    Resident {
+                        id: "a".into(),
+                        name: "Ada".into(),
+                        instructions: "Review.".into(),
+                        model: Model {
+                            provider: crate::standalone::CHATGPT.into(),
+                            model: "fixture".into()
+                        },
+                    };
+                    3
+                ],
+            }),
+            ..Default::default()
+        };
+        let mut draw = |ctx: &egui::Context| desk.dialog(ctx, &Value::Null);
+        frame(&ctx, size, None, &mut draw);
+        let labels = frame(&ctx, size, None, &mut draw);
+        for text in [
+            "Review written team",
+            "Cancel",
+            "Send & run team",
+            "Up to 4 billable turns",
+        ] {
+            assert!(labels.contains_key(text), "{text} clipped or missing");
+        }
+        frame(&ctx, size, Some(egui::Key::Escape), &mut draw);
+        assert!(desk.review.is_none() && desk.flight.is_none());
     }
 
     #[test]

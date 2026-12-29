@@ -37,6 +37,7 @@ impl History {
 #[derive(Default)]
 pub(super) struct Writing {
     pub goal: String,
+    pub view: Uuid,
     pub history: History,
     pub assignment: String,
     pub draft: String,
@@ -50,6 +51,7 @@ pub(super) struct Writing {
 
 impl Writing {
     pub fn begin(&mut self, summary: String) {
+        self.view = Uuid::new_v4();
         self.summary = summary;
         self.error = None;
         self.assignment.clear();
@@ -65,39 +67,28 @@ impl Writing {
             ui.colored_label(palette(ui.ctx()).danger, e);
         }
         if self.summary.is_empty() {
-            title(ui, "From brief to final answer");
-            ui.label("The Chief assigns the work to a writer. A peer reviews their draft before the Chief prepares the final answer.");
-            small(
-                ui,
-                "Four text turns. No source files or tools. Keep the app open to retain this work.",
-            );
+            heading(ui, "From brief to final answer");
+            ui.label("Describe the outcome you want. The Chief assigns a writer, a peer reviews the draft and the Chief delivers your answer.");
+            hint(ui, "Four text turns · No tools or files · Session only");
+            return;
         }
-        for (label, text) in [
-            ("Chief’s final answer", &self.answer),
-            ("Reviewed brief", &self.summary),
-            ("Chief’s assignment", &self.assignment),
-            ("Writer’s draft", &self.draft),
-            ("Peer review", &self.review),
-        ] {
-            if !text.is_empty() {
-                egui::Frame::new()
-                    .fill(palette(ui.ctx()).surface)
-                    .corner_radius(9)
-                    .inner_margin(12)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        title(ui, label);
-                        ui.label(text);
-                    });
-            }
+        if !self.answer.is_empty() {
+            answer(ui, "Chief’s final answer", &self.answer);
+            ui.add_space(12.);
+            ui.separator();
         }
+        title(ui, "How the team worked");
+        evidence(ui, "Reviewed brief", &self.summary);
+        evidence(ui, "Chief’s assignment", &self.assignment);
+        evidence(ui, "Writer’s draft", &self.draft);
+        evidence(ui, "Peer review", &self.review);
     }
 }
 
 impl Desk {
     pub(super) fn writing_brief(&mut self, ui: &mut Ui, p: &Value) {
         let w = &mut self.writing;
-        title(ui, "1   ·   Brief the Chief");
+        title(ui, "1   Brief the Chief");
         ui.add(
             egui::TextEdit::multiline(&mut w.goal)
                 .desired_rows(4)
@@ -105,17 +96,6 @@ impl Desk {
                 .desired_width(f32::INFINITY)
                 .hint_text("Describe the audience, outcome and constraints…"),
         );
-        title(ui, "2   ·   Choose context");
-        small(
-            ui,
-            "Optional · up to three recent exchanges per conversation. Preview exact excerpts before sending.",
-        );
-        if w.history.available() {
-            ui.checkbox(
-                &mut w.include_previous,
-                "Include previous written team answers",
-            );
-        }
         let options: Vec<_> = rows(p, "agents")
             .iter()
             .filter(|a| {
@@ -127,38 +107,67 @@ impl Desk {
         if !options.iter().any(|a| a["id"] == w.conversation) {
             w.conversation.clear();
         }
-        if options.is_empty() && !w.history.available() {
-            small(
-                ui,
-                "Complete a direct task or written brief to unlock follow-ups.",
-            );
-        }
-        if !options.is_empty() {
-            let none = "No resident conversation";
-            egui::ComboBox::from_id_salt("context source")
-                .width(ui.available_width())
-                .truncate()
-                .selected_text(if w.conversation.is_empty() {
-                    none
-                } else {
-                    name(p, &w.conversation)
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut w.conversation, String::new(), none);
-                    for a in options {
-                        ui.selectable_value(
-                            &mut w.conversation,
-                            s(a, "id").into(),
-                            format!("Include conversation with {}", s(a, "name")),
-                        );
-                    }
-                });
-        }
-        if !w.summary.is_empty() && ui.button("Clear written work & history").clicked() {
-            self.writing = Writing::default();
-            self.edit_session = Uuid::new_v4();
-            for draft in self.drafts.values_mut() {
-                draft.include_team = false;
+        let selected = usize::from(w.include_previous) + usize::from(!w.conversation.is_empty());
+        egui::CollapsingHeader::new(
+            RichText::new(format!("2   Optional context ({selected})"))
+                .heading()
+                .size(17.),
+        )
+        .id_salt("written context")
+        .show(ui, |ui| {
+            if options.is_empty() && !w.history.available() {
+                hint(
+                    ui,
+                    "Complete a direct task or written brief to unlock follow-ups.",
+                );
+                return;
+            }
+            hint(ui, "Include up to three recent exchanges per conversation.");
+            if w.history.available() {
+                ui.checkbox(
+                    &mut w.include_previous,
+                    "Include previous written team answers",
+                );
+            }
+            if !options.is_empty() {
+                let none = "No resident conversation";
+                egui::ComboBox::from_id_salt("context source")
+                    .width(ui.available_width())
+                    .truncate()
+                    .selected_text(if w.conversation.is_empty() {
+                        none
+                    } else {
+                        name(p, &w.conversation)
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut w.conversation, String::new(), none);
+                        for a in options {
+                            ui.selectable_value(
+                                &mut w.conversation,
+                                s(a, "id").into(),
+                                format!("Include conversation with {}", s(a, "name")),
+                            );
+                        }
+                    });
+            }
+            if w.include_previous {
+                evidence(ui, "Preview team answers", &w.history.context());
+            }
+            if let Some(d) = self.drafts.get(&w.conversation) {
+                evidence(ui, "Preview resident conversation", &d.history.context());
+            }
+        });
+    }
+
+    pub(super) fn clear_history(&mut self, ui: &mut Ui) {
+        if !self.writing.summary.is_empty() {
+            ui.separator();
+            if ui.button("Clear written work & history").clicked() {
+                self.writing = Writing::default();
+                self.edit_session = Uuid::new_v4();
+                for draft in self.drafts.values_mut() {
+                    draft.include_team = false;
+                }
             }
         }
     }

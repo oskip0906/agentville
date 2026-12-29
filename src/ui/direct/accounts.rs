@@ -102,29 +102,40 @@ impl Accounts {
         {
             *model = session.default_model();
         }
-        egui::ComboBox::from_id_salt("provider")
-            .width(ui.available_width())
-            .truncate()
-            .selected_text(current.map_or("Select another provider", |s| &s.name))
-            .show_ui(ui, |ui| {
-                for s in &self.sessions {
-                    let selected = model.provider == s.id;
-                    if ui.selectable_label(selected, &s.name).clicked() && !selected {
-                        *model = s.default_model();
-                    }
-                }
-            });
-        if let Some(session) = self.session(&model.provider) {
-            egui::ComboBox::from_id_salt("model")
+        ui.columns(2, |columns| {
+            let ui = &mut columns[0];
+            ui.strong("Provider");
+            let provider = current.map_or("Select provider", |s| &s.name);
+            let response = egui::ComboBox::from_id_salt("provider")
                 .width(ui.available_width())
                 .truncate()
-                .selected_text(&model.model)
+                .selected_text(provider)
                 .show_ui(ui, |ui| {
-                    for id in &session.models {
-                        ui.selectable_value(&mut model.model, id.clone(), id);
+                    for s in &self.sessions {
+                        let selected = model.provider == s.id;
+                        if ui.selectable_label(selected, &s.name).clicked() && !selected {
+                            *model = s.default_model();
+                        }
                     }
-                });
-        }
+                })
+                .response;
+            show_choice(response, provider);
+            if let Some(session) = self.session(&model.provider) {
+                let ui = &mut columns[1];
+                ui.strong("Model");
+                let response = egui::ComboBox::from_id_salt("model")
+                    .width(ui.available_width())
+                    .truncate()
+                    .selected_text(&model.model)
+                    .show_ui(ui, |ui| {
+                        for id in &session.models {
+                            ui.selectable_value(&mut model.model, id.clone(), id);
+                        }
+                    })
+                    .response;
+                show_choice(response, &model.model);
+            }
+        });
     }
 
     fn start(&mut self, ctx: &egui::Context, logout: bool) {
@@ -213,10 +224,11 @@ impl Accounts {
     }
 
     fn panel(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        ui.strong("Provider");
         let before = self.selected;
         ui.add_enabled_ui(self.pending.is_none(), |ui| {
-            egui::ComboBox::from_id_salt("provider")
-                .height(385.)
+            let selector = egui::ComboBox::from_id_salt("provider")
+                .height((ctx.content_rect().height() * 0.45).min(385.))
                 .width(ui.available_width())
                 .show_index(ui, &mut self.selected, self.catalog.len(), |i| {
                     let row = &self.catalog[i];
@@ -231,6 +243,9 @@ impl Accounts {
                     };
                     format!("{}{suffix}", s(row, "name"))
                 });
+            if ui.memory(|m| m.top_modal_layer().is_none()) {
+                selector.request_focus();
+            }
         });
         let row = &self.catalog[self.selected];
         if before != self.selected {
@@ -264,12 +279,16 @@ impl Accounts {
                 }
             }
         } else if let Some(session) = self.session(id) {
-            title(
-                ui,
-                &format!("Connected  ·  {} models", session.models.len()),
-            );
-            ui.label(&session.endpoint);
-            small(
+            egui::Frame::new()
+                .fill(palette(ctx).soft)
+                .inner_margin(12)
+                .corner_radius(8)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.strong(format!("Connected  ·  {} models", session.models.len()));
+                    ui.label(&session.endpoint);
+                });
+            hint(
                 ui,
                 "Pick a model on a resident or in AI teams. Sign out to switch accounts.",
             );
@@ -279,7 +298,7 @@ impl Accounts {
         } else if id == CHATGPT {
             if account::available() {
                 ui.label("Use your ChatGPT account for text replies and coding teams.");
-                small(
+                hint(
                     ui,
                     "Sign in through your browser for this session. An interrupted or failed ChatGPT turn discards the sign-in. Reconnect before retrying.",
                 );
@@ -292,7 +311,7 @@ impl Accounts {
         } else {
             let custom = row["custom"] == true;
             if custom {
-                ui.label("OpenAI-compatible base URL");
+                ui.strong("OpenAI-compatible base URL");
                 if ui
                     .add(
                         egui::TextEdit::singleline(&mut self.endpoint)
@@ -305,14 +324,15 @@ impl Accounts {
                 {
                     self.key = String::new();
                 }
-                small(
+                hint(
                     ui,
                     "Use a trusted HTTPS endpoint or local server. Changing it clears your key.",
                 );
             } else {
+                ui.strong("Endpoint");
                 ui.label(&self.endpoint);
             }
-            ui.label(if custom {
+            ui.strong(if custom {
                 "API key · leave blank for keyless local servers"
             } else {
                 "API key"
@@ -326,7 +346,7 @@ impl Accounts {
                 .show(ui);
             edit.state.clear_undoer();
             edit.state.store(ctx, edit.response.id);
-            small(
+            hint(
                 ui,
                 "Your key stays in memory until sign-out or exit. Connect sends it to this endpoint to list models.",
             );
@@ -352,24 +372,34 @@ impl Accounts {
         }
         self.poll(ctx);
         let mut close = false;
-        let response = egui::Modal::new(egui::Id::new("accounts")).show(ctx, |ui| {
-            ui.set_width(460.);
-            ui.add_space(4.);
-            heading(ui, "Connect AI");
-            small(
-                ui,
-                "Choose a provider for your residents. You can connect more than one.",
-            );
-            egui::ScrollArea::vertical()
-                .max_height(ctx.content_rect().height() * 0.59)
-                .show(ui, |ui| {
-                    self.panel(ui, ctx);
+        let response = egui::Modal::new(egui::Id::new("accounts"))
+            .frame(dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(480.);
+                heading(
+                    ui,
+                    if self.sessions.is_empty() {
+                        "Connect AI"
+                    } else {
+                        "AI accounts"
+                    },
+                );
+                hint(ui, "Connect one or more providers for this session.");
+                ui.add_space(4.);
+                egui::ScrollArea::vertical()
+                    .id_salt("account setup")
+                    .max_height((ctx.content_rect().height() - 210.).max(120.))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        self.panel(ui, ctx);
+                    });
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close = ui
+                        .add_enabled(self.pending.is_none(), egui::Button::new("Done"))
+                        .clicked();
                 });
-            ui.separator();
-            close = ui
-                .add_enabled(self.pending.is_none(), egui::Button::new("Done"))
-                .clicked();
-        });
+            });
         if self.pending.is_none() && (close || response.should_close()) {
             self.key = String::new();
             self.error = None;
@@ -381,6 +411,82 @@ impl Accounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn written_answer_leads_collapsed_evidence_and_follow_up_starts_clean() {
+        let project = json!({"agents":[
+            {"id":"a","name":"Ada","chief":true},
+            {"id":"b","name":"Kit"},
+            {"id":"c","name":"Rue"}
+        ]});
+        for size in [egui::vec2(900., 590.), egui::vec2(1440., 920.)] {
+            let ctx = egui::Context::default();
+            theme(&ctx);
+            let mut desk = Desk {
+                written: true,
+                ..Default::default()
+            };
+            desk.accounts.sessions.push(Session {
+                id: "fixture".into(),
+                name: "Local account".repeat(8),
+                endpoint: String::new(),
+                models: vec!["example-model".repeat(16)],
+            });
+            desk.writing.begin("Original brief".into());
+            desk.writing.assignment = "Intermediate assignment".into();
+            desk.writing.draft = "Intermediate draft".into();
+            desk.writing.review = "Intermediate review".into();
+            desk.writing.answer = "Completed answer".into();
+            let mut draw = |ctx: &egui::Context| {
+                egui::TopBottomPanel::top("navigation")
+                    .exact_height(56.)
+                    .show(ctx, |_| {});
+                desk.workbench(ctx, &project);
+            };
+            super::super::tests::frame(&ctx, size, None, &mut draw);
+            let labels = super::super::tests::frame(&ctx, size, None, &mut draw);
+            assert!(labels.contains_key("Review & run team"));
+            assert!(labels["Chief’s final answer"].bottom() < labels["Completed answer"].top());
+            assert!(labels["Completed answer"].bottom() < labels["How the team worked"].top());
+            for label in [
+                "Reviewed brief",
+                "Chief’s assignment",
+                "Writer’s draft",
+                "Peer review",
+            ] {
+                assert!(labels.contains_key(label), "{label} missing");
+            }
+            assert!(!labels.keys().any(|text| text.starts_with("Intermediate")));
+            desk.writing.begin("Follow-up".into());
+            assert!(desk.writing.answer.is_empty() && desk.writing.draft.is_empty());
+        }
+    }
+
+    #[test]
+    fn keyboard_setup_returns_to_toolbar_without_connecting() {
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let mut desk = Desk::default();
+        desk.accounts.catalog = vec![json!({"id":"custom","name":"Fixture","custom":true})];
+        let mut render = |key| {
+            super::super::tests::frame(&ctx, egui::vec2(900., 590.), key, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| desk.toolbar(ui, &mut String::new()));
+                desk.dialog(ctx, &Value::Null);
+            })
+        };
+        render(None);
+        render(Some(egui::Key::Tab));
+        let opener = ctx.memory(|m| m.focused()).expect("toolbar receives focus");
+        render(Some(egui::Key::Enter));
+        let labels = render(None);
+        assert!(labels.contains_key("Provider") && labels.contains_key("Done"));
+        assert_ne!(ctx.memory(|m| m.focused()), Some(opener));
+        render(Some(egui::Key::Tab));
+        render(Some(egui::Key::Escape));
+        render(None);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(opener));
+        assert!(!desk.accounts.open && desk.accounts.pending.is_none());
+    }
 
     #[test]
     fn synthetic_browser_link_waits_for_a_click_and_cancel_hides_it() {
