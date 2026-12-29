@@ -121,7 +121,14 @@ fn mail(ui: &mut Ui, run: &Value) {
                 label.push_str("  ·  Reply to earlier mail");
             }
         }
-        ui.colored_label(if m["status"] == "saved" { MUTED } else { TEAL }, label);
+        ui.colored_label(
+            if m["status"] == "saved" {
+                palette(ui.ctx()).muted
+            } else {
+                palette(ui.ctx()).accent
+            },
+            label,
+        );
         ui.label(s(m, "text"));
     }
 }
@@ -149,7 +156,10 @@ fn meeting(ui: &mut Ui, run: &Value) {
         ),
     );
     if !missing.is_empty() {
-        ui.colored_label(RUST, format!("Missing · {}", missing.join(", ")));
+        ui.colored_label(
+            palette(ui.ctx()).danger,
+            format!("Missing · {}", missing.join(", ")),
+        );
     }
     for n in notes {
         ui.separator();
@@ -158,7 +168,7 @@ fn meeting(ui: &mut Ui, run: &Value) {
             ui.label(text);
         }
         if let Some(reason) = n["concern"].as_str() {
-            ui.colored_label(RUST, format!("Concern · {reason}"));
+            ui.colored_label(palette(ui.ctx()).danger, format!("Concern · {reason}"));
         }
     }
     title(ui, "Chief’s meeting decision");
@@ -224,7 +234,7 @@ pub(super) fn evidence(ui: &mut Ui, run: &Value, current: Option<&mut App>) {
     ui.label(s(run, "summary"));
     if run["override"] == true {
         ui.colored_label(
-            RUST,
+            palette(ui.ctx()).danger,
             "Manual override · project open. Original verdict retained.",
         );
     } else if run["status"] != "running" {
@@ -323,8 +333,10 @@ pub(crate) fn operations(ui: &mut Ui, run: &Value, selected: &mut String) {
     let mut link = |id: &str, label: String| {
         if ui
             .add(
-                egui::Button::new(RichText::new(label.replace(['\n', '\r'], " ")).color(TEAL))
-                    .truncate(),
+                egui::Button::new(
+                    RichText::new(label.replace(['\n', '\r'], " ")).color(palette(ui.ctx()).accent),
+                )
+                .truncate(),
             )
             .clicked()
         {

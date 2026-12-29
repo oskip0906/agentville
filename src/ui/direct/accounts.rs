@@ -335,7 +335,7 @@ impl Accounts {
             }
         }
         if let Some(error) = &self.error {
-            ui.colored_label(RUST, error);
+            ui.colored_label(palette(ui.ctx()).danger, error);
         }
     }
 

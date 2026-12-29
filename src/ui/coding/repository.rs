@@ -117,10 +117,10 @@ pub(super) fn editor(ui: &mut Ui, c: &mut Value, picker: &mut Option<FolderPicke
     );
     if docker {
         ui.colored_label(
-            RUST,
+            palette(ui.ctx()).danger,
             "Only use trusted images without secrets. Checks can read everything in the image.",
         );
-        ui.colored_label(RUST, PRIVACY);
+        ui.colored_label(palette(ui.ctx()).danger, PRIVACY);
         return;
     }
     title(ui, "Offline dependencies");
@@ -149,8 +149,8 @@ pub(super) fn editor(ui: &mut Ui, c: &mut Value, picker: &mut Option<FolderPicke
     ui.collapsing("Dependency examples", |ui| {
         ui.monospace("/opt/app/node_modules => node_modules\n/opt/app/.venv => .venv\n/opt/sdk => @tools\n/home/me/.cargo => @cargo");
     });
-    ui.colored_label(RUST, "Only mount trusted dependencies. Checks can read mounted files and expose their contents in output. Keep secrets out.");
-    ui.colored_label(RUST, PRIVACY);
+    ui.colored_label(palette(ui.ctx()).danger, "Only mount trusted dependencies. Checks can read mounted files and expose their contents in output. Keep secrets out.");
+    ui.colored_label(palette(ui.ctx()).danger, PRIVACY);
 }
 
 pub(super) const PRIVACY: &str = "The entire saved commit is in scope. Codex can receive text, including locked text, and check commands. For opaque files it sees only names and sizes. Check output is shared only for text-only projects. AgentVille stores work locally.";

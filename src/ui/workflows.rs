@@ -35,7 +35,7 @@ fn evidence(ui: &mut Ui, run: &Value, current: Option<&mut App>) {
     }
     if run["override"] == true {
         ui.colored_label(
-            RUST,
+            palette(ui.ctx()).danger,
             "User override · project open for manual work. Original result retained.",
         );
     }
@@ -279,11 +279,19 @@ impl App {
         let b = &p["brief"];
         let run = &p["workflow"];
         ui.horizontal(|ui| {
-            if primary(ui, "Team workflow") {
+            let c = palette(ui.ctx());
+            let button = tab(
+                ui,
+                "Team workflow",
+                self.selected == "workflow" || active(p),
+                c.ink,
+                ui.max_rect().bottom(),
+            );
+            if button.clicked() {
                 self.selected = "workflow".into();
             }
             if b.is_null() {
-                ui.add(egui::Label::new("Set the objective and choose a team").truncate());
+                button.on_hover_text("Set the objective and choose a team");
                 return;
             }
             if active(p) {
@@ -330,15 +338,11 @@ impl App {
             };
             let summary = format!("r{} · {status}", b["revision"]);
             let objective = s(b, "objective").replace(['\n', '\r'], " ");
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!("{summary}  ·  {objective}"))
-                        .size(13.)
-                        .color(TEAL),
-                )
-                .truncate(),
-            )
-            .on_hover_text(format!("{summary}\n{}\n{}", describe(b), team(b)));
+            button.on_hover_text(format!(
+                "{summary}\n{objective}\n{}\n{}",
+                describe(b),
+                team(b)
+            ));
         });
     }
 
@@ -401,7 +405,7 @@ impl App {
                         if let Ok(limit) = parse_limit(s(&form, "turnLimit")) {
                             let warning = limit_warning(b, limit);
                             if !warning.is_empty() {
-                                ui.colored_label(RUST, warning);
+                                ui.colored_label(palette(ui.ctx()).danger, warning);
                             }
                         }
                     }
@@ -411,7 +415,7 @@ impl App {
                         s(&form, "turnLimit"),
                     ) {
                         Err(error) => {
-                            ui.colored_label(RUST, error);
+                            ui.colored_label(palette(ui.ctx()).danger, error);
                         }
                         Ok(command) => {
                             let label = match s(b, "mode") {
@@ -555,11 +559,11 @@ impl App {
             field(ui, &mut f, "criteria", "Success criteria", 3);
             match s(&f, "mode") {
                 "chatgpt" => {
-                    ui.colored_label(RUST, format!("Uses your existing Codex CLI 0.180.0 sign-in and account quota for {SIGNED_IN_MODEL}. No API key or fallback. The session is checked only after you authorize the run."));
+                    ui.colored_label(palette(ui.ctx()).danger, format!("Uses your existing Codex CLI 0.180.0 sign-in and account quota for {SIGNED_IN_MODEL}. No API key or fallback. The session is checked only after you authorize the run."));
                 }
                 "codex" => {
                     ui.colored_label(
-                        RUST,
+                        palette(ui.ctx()).danger,
                         "Automatic model turns may cost money. Review data sharing and confirm before starting.",
                     );
                     if p["collaboration"]["codex"] != true {
@@ -630,7 +634,7 @@ impl App {
         self.drafts.edit(&key, &base, &f);
         let error = if shared { validate(p, &f).err() } else { None };
         if let Some(message) = &error {
-            ui.colored_label(RUST, message);
+            ui.colored_label(palette(ui.ctx()).danger, message);
         }
         ui.horizontal_wrapped(|ui| {
             if ui

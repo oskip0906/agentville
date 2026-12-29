@@ -3,7 +3,7 @@ Unicode true
 RequestExecutionLevel user
 SetCompressor zlib
 !ifndef VERSION
-    !define VERSION "6.0.0"
+    !define VERSION "6.1.0"
 !endif
 !define APPDIR "$LOCALAPPDATA\Programs\AgentVille"
 !define APPKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\AgentVille"

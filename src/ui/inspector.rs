@@ -15,7 +15,7 @@ pub(super) fn field(ui: &mut Ui, form: &mut Value, key: &str, label: &str, lines
             editor
                 .id_source(ui.id().with(key))
                 .desired_width(f32::INFINITY)
-                .margin(8.),
+                .margin(egui::Margin::symmetric(8, 5)),
         )
         .changed()
     {
@@ -117,7 +117,7 @@ impl App {
             let (r, _) = ui.allocate_exact_size(egui::vec2(46., 46.), egui::Sense::hover());
             let center = r.center();
             let painter = ui.painter();
-            painter.circle_filled(center, 23., SLATE);
+            painter.circle_filled(center, 23., palette(ui.ctx()).ink);
             let initial = s(a, "name")
                 .chars()
                 .next()
@@ -129,19 +129,19 @@ impl App {
                 egui::Align2::CENTER_CENTER,
                 initial,
                 egui::FontId::proportional(22.),
-                PAPER,
+                palette(ui.ctx()).surface,
             );
             let dot = center + egui::vec2(16., 16.);
-            painter.circle_filled(dot, 7., PAPER);
+            painter.circle_filled(dot, 7., palette(ui.ctx()).surface);
             painter.circle_filled(
                 dot,
                 5.,
                 if attention(a) {
-                    RUST
+                    palette(ui.ctx()).danger
                 } else if busy(a) {
-                    TEAL
+                    palette(ui.ctx()).accent
                 } else {
-                    MUTED
+                    palette(ui.ctx()).muted
                 },
             );
             ui.add_space(4.);
@@ -169,11 +169,15 @@ impl App {
                         .to_uppercase()
                 ))
                 .size(12.)
-                .color(if attention(a) { RUST } else { TEAL }),
+                .color(if attention(a) {
+                    palette(ui.ctx()).danger
+                } else {
+                    palette(ui.ctx()).accent
+                }),
             );
         });
         if let Some(err) = a["roleError"].as_str() {
-            ui.colored_label(RUST, err);
+            ui.colored_label(palette(ui.ctx()).danger, err);
         }
         let running = self.direct.status(s(a, "id")).is_some();
         if !running && a["phase"] != "workflow" && !busy(a) {
@@ -242,7 +246,14 @@ impl App {
             ui.label(s(a, "task"));
         }
         if !s(a, "output").is_empty() {
-            ui.colored_label(if attention(a) { RUST } else { TEAL }, s(a, "output"));
+            ui.colored_label(
+                if attention(a) {
+                    palette(ui.ctx()).danger
+                } else {
+                    palette(ui.ctx()).accent
+                },
+                s(a, "output"),
+            );
         }
         ui.separator();
         if a["phase"] == "workflow" {
@@ -273,7 +284,10 @@ impl App {
                 .edits
                 .contains_key(&format!("{}/settings/saveMemory/", s(p, "id")))
         {
-            ui.colored_label(RUST, "Unsaved changes. Runs use saved settings and notes.");
+            ui.colored_label(
+                palette(ui.ctx()).danger,
+                "Unsaved changes. Runs use saved settings and notes.",
+            );
         }
         let key = self.key("task");
         let base = json!({"text":""});
