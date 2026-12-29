@@ -397,6 +397,7 @@ fn parse(bytes: &[u8], model: &str) -> Result<Value> {
     Ok(answer)
 }
 
+pub mod account;
 pub mod signed_in;
 #[cfg(test)]
 mod tests;
