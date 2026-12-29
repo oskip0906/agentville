@@ -5,7 +5,7 @@
 - **Connect AI** adds direct provider sessions, model discovery and a separate browser sign-in for ChatGPT through the bundled OpenAI Codex app-server.
 - **Direct AI** lets a resident answer a task after you review the model, destination and role. Steering stops the current task so you can review a revised request.
 - **Coding team** works on an explicit selection of local files. Three residents plan, propose and review edits. You decide whether to export the approved selection to a new directory.
-- The Linux portable archive includes a GTK-free desktop. Windows uses an installed WebView2 runtime when available. The universal macOS app includes separate, unmodified helpers for Apple silicon and Intel.
+- The Linux portable archive and AppImage include a GTK-free desktop. Windows offers a per-user installer and portable ZIP, using an installed WebView2 runtime when available. The universal macOS app includes separate, unmodified helpers for Apple silicon and Intel.
 
 ## Upgrading from 5.x
 

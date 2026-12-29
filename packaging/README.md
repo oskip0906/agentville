@@ -32,6 +32,16 @@ The package includes the default and `--no-default-features` builds plus two X11
 
 Install Visual Studio C++ Build Tools and the Windows SDK for MSVC. From PowerShell run `./packaging/windows.ps1`. The script enables the static C runtime for MSVC. With an installed MinGW toolchain and Rust target, run `./packaging/windows.ps1 -Target x86_64-pc-windows-gnu`. GNU builds include the pinned x64 `WebView2Loader.dll` from the locked `webview2-com-sys` crate. MSVC links the loader statically. The ZIP contains the EXE, helper and notices. The script checks that the packaged EXE starts with `--version`.
 
+If NSIS 3 is on PATH, the same script also creates `AgentVille-6.0.0-windows-x86_64-setup.exe`. This installs under `%LOCALAPPDATA%\Programs\AgentVille` for the current user, adds a Start shortcut and registers an uninstaller without requesting elevation. Uninstall removes the named package files and leaves project data and other files alone.
+
+To compile setup separately on Linux with NSIS, put the verified, extracted ZIP contents directly in `win/` and run the following from the repository root.
+
+```sh
+makensis "-DPAYLOAD=$PWD/win" "-DOUTPUT=$PWD/AgentVille-6.0.0-windows-x86_64-setup.exe" -DVERSION=6.0.0 packaging/windows.nsi
+```
+
+Use absolute paths. The template includes `AgentVille.exe`, `codex-app-server-x86_64-pc-windows-msvc.exe`, `THIRD-PARTY-NOTICES.txt`, the GNU loader when present and the `OpenAI-Codex` notices. A flat payload must include the full upstream LICENSE and NOTICE in the combined notices file.
+
 ## macOS universal
 
 Install Xcode Command Line Tools, then run the following.

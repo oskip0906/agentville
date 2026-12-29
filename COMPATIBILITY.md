@@ -4,8 +4,8 @@
 
 | Package | Desktop requirements and fallback |
 | --- | --- |
-| Linux x86-64 | A compatible glibc desktop, X11 or Wayland, keyboard libraries and working graphics drivers. The portable launcher probes the WebKitGTK 4.1 and GTK 3 build, then uses the bundled GTK-free executable if the probe fails. The 3D child view uses X11 or XWayland. |
-| Windows x64 | Extract the entire ZIP. An installed WebView2 runtime enables 3D. The GNU build ships its loader DLL and the MSVC build links the loader. The app can render in 2D when creating the WebView fails. |
+| Linux x86-64 | A compatible glibc desktop, X11 or Wayland, keyboard libraries and working graphics drivers. The Debian package declares GTK and WebKit dependencies. The AppImage and portable tarball include both desktop builds. The portable launcher probes the WebKitGTK 4.1 and GTK 3 build, then uses the bundled GTK-free executable if the probe fails. The 3D child view uses X11 or XWayland. |
+| Windows x64 | Use the per-user installer or extract the entire ZIP. An installed WebView2 runtime enables 3D. The GNU build ships its loader DLL and the MSVC build links the loader. The app can render in 2D when creating the WebView fails. |
 | macOS Intel and Apple silicon | The DMG contains a universal app using the system WebView. Local builds use an ad hoc signature. System policy may block an unsigned or unnotarized distribution. |
 
 All builds need a graphical desktop and OpenGL support. The 3D view also needs WebGL. Set `AGENTVILLE_2D=1` before launch to skip it. No WebView installer runs. A portable package still depends on the system graphics stack and OS libraries compatible with its build host.
@@ -24,7 +24,7 @@ All builds need a graphical desktop and OpenGL support. The 3D view also needs W
 | OpenCode Zen (Console) | Console catalog and OpenAI-format inference |
 | OpenAI-compatible | Supply a trusted base URL with model discovery and Chat Completions support. HTTPS is required outside loopback. A key is optional only on loopback. |
 
-Direct API connections use one in-memory session per provider. Connecting sends the entered key to the selected endpoint to discover models. **Accounts → Sign out** clears that connection without revoking the key at its issuer. The direct adapters do not import environment credentials. Model ordering adapts algorithms from T3 Code. The native desktop makes its own requests.
+Direct API connections use one in-memory session per provider. Connecting sends the entered key to the selected endpoint to discover models. **Accounts → Sign out** clears that connection without revoking the key at its issuer. The direct adapters do not import environment credentials. AgentVille adapts authentication, model discovery and ordering logic from T3 Code and makes its own requests. AgentVille is unofficial and is neither affiliated with nor endorsed or maintained by T3 Tools, Inc.
 
 **Packaged ChatGPT** uses the matching unmodified [Codex app-server 0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0) beside the executable. AgentVille checks its SHA-256 before launch and uses a temporary home and ephemeral authentication. Follow the sign-in link in a browser. Keep that URL private. No pre-existing Codex session or API key is needed. Reconnect after exit or an interrupted helper session. Managed system configuration can prevent isolation. If the helper is missing or damaged, reinstall the complete package. A plain Cargo build can still use direct API connections.
 

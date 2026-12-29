@@ -6,8 +6,11 @@ See OpenAI-Codex/LICENSE and OpenAI-Codex/NOTICE for the Apache 2.0
 license and upstream attribution. The following MIT terms also apply to
 the Ratatui code credited in that notice.
 
-T3 Code (model catalog ordering)
+T3 Code (authentication, model discovery, selection and ordering)
 Copyright (c) 2026 T3 Tools Inc.
+https://github.com/pingdotgg/t3code/tree/30c6726ad899e56a364b8400b7b3e0aa8f7cb8da
+AgentVille is unofficial. T3 Tools, Inc. has no affiliation with AgentVille
+and does not endorse or maintain it.
 
 Ratatui
 Copyright (c) 2016-2022 Florian Dehau

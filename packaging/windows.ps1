@@ -30,6 +30,13 @@ try {
     $archive = "dist/AgentVille-$version-windows-x86_64.zip"
     Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
     Get-Item -LiteralPath $archive
+    $compiler = Get-Command makensis.exe -CommandType Application -ErrorAction SilentlyContinue
+    if ($compiler) {
+        $setup = Join-Path (Resolve-Path dist).Path "AgentVille-$version-windows-x86_64-setup.exe"
+        & $compiler.Source "/DPAYLOAD=$stage" "/DOUTPUT=$setup" "/DVERSION=$version" packaging/windows.nsi
+        if ($LASTEXITCODE -ne 0) { throw 'Windows installer build failed.' }
+        Get-Item -LiteralPath $setup
+    }
 } finally {
     $env:RUSTFLAGS = $oldFlags
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }

@@ -2,7 +2,7 @@
 
 AgentVille is a desktop workspace for a team of AI residents. Give one resident a task, or ask a Chief, Builder and Reviewer to propose a change to files you choose. You can explore the town and try a scripted handoff offline.
 
-[Downloads](https://github.com/oskip0906/agentville/releases) · [Provider and platform support](COMPATIBILITY.md) · [Release notes](RELEASE_NOTES.md) · [Build packages](packaging/README.md)
+[Earlier releases](https://github.com/oskip0906/agentville/releases) · [Provider and platform support](COMPATIBILITY.md) · [Release notes](RELEASE_NOTES.md) · [Build packages](packaging/README.md)
 
 ![AgentVille’s 3D town with Ada, Rue, Kit and Sol in the meeting square and Kit’s task panel open](docs/agentville.png)
 
@@ -10,9 +10,9 @@ AgentVille is a desktop workspace for a team of AI residents. Give one resident 
 
 Choose the package for your system and **keep its files together**. Direct AI and Coding team work without T3 Code, a separate Codex installation, Git, Docker or a language runtime. A live task needs access to the provider you choose.
 
-- **Windows x64** — Extract the ZIP and open `AgentVille.exe`.
+- **Windows x64** — Run the per-user setup EXE and open AgentVille from Start, or extract the ZIP and open `AgentVille.exe`. Uninstalling the setup version leaves your project data in place.
 - **macOS, Apple silicon or Intel** — Open the DMG and drag AgentVille to Applications.
-- **Linux x86-64** — Extract the portable tarball and run `./AgentVille/agentville` from the extraction directory.
+- **Linux x86-64** — Make the AppImage executable and open it, or extract the portable tarball and run `./AgentVille/agentville`. On compatible Debian-based systems, install the `.deb` with your package manager.
 
 Town uses an available system WebView for 3D. The native 2D view works without it. Set `AGENTVILLE_2D=1` before launch to start in 2D. See [desktop requirements](COMPATIBILITY.md#desktop-packages) for graphics, system library and signing limits.
 
@@ -45,3 +45,5 @@ Checks cover text and file safety, conflict markers and JSON or TOML syntax wher
 ## Run from source
 
 Install stable Rust and the [build prerequisites](packaging/README.md). Run `cargo run --locked` for the default desktop or `cargo run --locked --no-default-features` for 2D. A plain Cargo build omits the ChatGPT helper. The package scripts stage it alongside the app. Run `cargo test --locked` for local tests.
+
+AgentVille is an unofficial project. T3 Tools, Inc. has no affiliation with AgentVille and does not endorse or maintain it.
