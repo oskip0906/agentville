@@ -28,19 +28,8 @@ use std::{
 use uuid::Uuid;
 
 // Fixed artwork colors. Native controls use palette(ctx) instead.
-pub(crate) const INK: Color32 = Color32::from_rgb(33, 48, 59);
-#[allow(dead_code)]
-const SLATE: Color32 = Color32::from_rgb(30, 48, 59);
-#[allow(dead_code)]
-const EDGE: Color32 = Color32::from_rgb(212, 215, 208);
 pub(crate) const TEAL: Color32 = Color32::from_rgb(23, 104, 94);
 pub(crate) const PAPER: Color32 = Color32::from_rgb(255, 253, 245);
-#[allow(dead_code)]
-const IVORY: Color32 = Color32::from_rgb(241, 239, 232);
-pub(crate) const SOFT: Color32 = Color32::from_rgb(226, 239, 234);
-#[allow(dead_code)]
-const RUST: Color32 = Color32::from_rgb(160, 62, 41);
-pub(crate) const MUTED: Color32 = Color32::from_rgb(84, 101, 111);
 
 pub fn icon() -> egui::IconData {
     let mut rgba = Vec::new();

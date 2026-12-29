@@ -1,17 +1,18 @@
 //! The illustrated neighbourhood and its compact operations roster.
 use crate::{
     engine::{rows, s},
-    ui::collaboration as collab,
+    ui::{collaboration as collab, palette},
 };
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
 
-const INK: Color32 = crate::ui::INK;
-const MUTED: Color32 = crate::ui::MUTED;
-const TEAL: Color32 = crate::ui::TEAL;
-const CREAM: Color32 = crate::ui::PAPER;
+// Illustration pigments stay constant across themes. All interactive labels use the UI palette.
+const INK: Color32 = Color32::from_rgb(33, 48, 59);
+const MUTED: Color32 = Color32::from_rgb(84, 101, 111);
+const TEAL: Color32 = Color32::from_rgb(23, 104, 94);
+const CREAM: Color32 = Color32::from_rgb(255, 253, 245);
 
 fn field<'a>(value: &'a Value, key: &str, fallback: &'a str) -> &'a str {
     value
@@ -29,13 +30,57 @@ fn matches(agent: &Value, filter: &str) -> bool {
             .any(|key| field(agent, key, "").to_lowercase().contains(&needle))
 }
 
-fn status_color(status: &str) -> Color32 {
-    match status {
-        "running" => Color32::from_rgb(44, 137, 109),
-        "waiting" | "queued" => Color32::from_rgb(188, 137, 58),
-        "blocked" | "unknown" => Color32::from_rgb(181, 91, 74),
-        "stopped" => Color32::from_rgb(131, 124, 113),
-        _ => Color32::from_rgb(111, 151, 119),
+fn status_mark(p: &egui::Painter, center: Pos2, state: &str, color: Color32) {
+    match state {
+        "blocked" | "waiting" | "unknown" => {
+            let x = Vec2::new(5., 0.);
+            let y = Vec2::new(0., 5.);
+            poly(
+                p,
+                &[center - x, center - y, center + x, center + y],
+                color,
+                color,
+            );
+        }
+        "running" | "turn" => {
+            p.circle_stroke(center, 5., Stroke::new(1.5_f32, color));
+            p.circle_filled(center, 2., color);
+        }
+        _ => {
+            p.circle_filled(center, 3.5, color);
+        }
+    }
+}
+
+fn status_ink(ui: &egui::Ui, state: &str) -> Color32 {
+    let colors = palette(ui.ctx());
+    match state {
+        "blocked" | "unknown" => colors.danger,
+        "waiting" => colors.attention,
+        "running" | "turn" => colors.success,
+        "idle" | "stopped" => colors.muted,
+        _ => colors.accent,
+    }
+}
+
+fn describe_target(response: egui::Response, selected: bool, label: String) {
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            response.enabled(),
+            selected,
+            &label,
+        )
+    });
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    if response.has_focus() {
+        response.show_tooltip_text(label);
+    } else {
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(label);
     }
 }
 
@@ -52,18 +97,22 @@ fn poly(p: &egui::Painter, points: &[Pos2], fill: Color32, stroke: Color32) {
 fn text(p: &egui::Painter, pos: Pos2, anchor: Align2, value: &str, size: f32, color: Color32) {
     p.text(pos, anchor, value, FontId::proportional(size), color);
 }
-fn short(value: &str, max: usize) -> String {
-    if value.chars().count() <= max {
-        value.to_owned()
-    } else {
-        format!(
-            "{}…",
-            value
-                .chars()
-                .take(max.saturating_sub(1))
-                .collect::<String>()
-        )
-    }
+
+fn resident_font(ui: &egui::Ui, size: f32) -> FontId {
+    FontId::new(
+        size,
+        ui.style().text_styles[&egui::TextStyle::Heading]
+            .family
+            .clone(),
+    )
+}
+
+// Measure with the active typeface. A character count cannot bound wide glyphs.
+fn caption(p: &egui::Painter, pos: Pos2, width: f32, value: &str, font: FontId, color: Color32) {
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(value.replace(['\n', '\r'], " "), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.));
+    p.galley(pos, p.layout_job(job), color);
 }
 
 // Each house is painted in its own local landscape, keeping the artwork crisp at any window size.
@@ -262,6 +311,7 @@ fn resident(p: &egui::Painter, person: Pos2, roof: Color32, s: f32) {
 #[derive(Default)]
 pub struct Motion {
     pub paused: bool,
+    last_view: Option<egui::Id>,
     last: Option<f64>,
     elapsed: f32,
     run: String,
@@ -407,18 +457,25 @@ pub fn show(
         .iter()
         .filter(|a| visible(a, run, filter, status_filter))
         .collect();
+    if operations {
+        roster_heading(ui, agents.len(), rows(project, "agents").len());
+    }
     if agents.is_empty() {
-        ui.label("No residents match this filter.");
         return;
     }
+    // Reveal a selection carried over from the other view or a changed filter.
+    // Leave manual scrolling alone until the view changes again.
+    let view = egui::Id::new((operations, selected.as_str(), filter, status_filter));
+    let reveal = motion.last_view.replace(view) != Some(view);
     if operations {
-        roster(ui, project, &agents, selected);
+        roster(ui, project, &agents, selected, reveal);
         return;
     }
     if !motion.paused {
         ui.ctx()
             .request_repaint_after(Duration::from_millis(if run.is_null() { 100 } else { 33 }));
     }
+    let colors = palette(ui.ctx());
     let phase = motion.elapsed * 2.;
     let gathered: Vec<_> = agents
         .iter()
@@ -528,10 +585,6 @@ pub fn show(
                             3.,
                         );
                     }
-                    if row == 0 {
-                        landmark(ui, &p, pt(w * 0.13, y), true, selected);
-                        landmark(ui, &p, pt(w * 0.75, y), false, selected);
-                    }
                     // Stone fountain opens the local meeting room.
                     let fountain = pt(center, y);
                     for (dy, radius, c) in [
@@ -556,9 +609,14 @@ pub fn show(
                     if response.clicked() {
                         *selected = "meeting".into();
                     }
-                    response
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Town center · meetings");
+                    if response.has_focus() || response.hovered() || *selected == "meeting" {
+                        p.circle_stroke(fountain, 35., Stroke::new(2.0_f32, colors.accent));
+                    }
+                    describe_target(
+                        response,
+                        *selected == "meeting",
+                        "Town center · meetings".into(),
+                    );
                 }
             }
             for k in 0..n * 6 {
@@ -600,19 +658,44 @@ pub fn show(
                 let size = (row_h - 59.).min(col_w * 0.75).min(216.);
                 let top = y + (row_h - size - 41.) * 0.5;
                 let region = Rect::from_center_size(pt(x, top + size * 0.5), Vec2::new(size, size));
+                let active = *selected == id;
+                let status = display_status(a, run);
+                let name = field(a, "name", "Agent");
+                let state = if active || status != "idle" {
+                    format!(" · {status}")
+                } else {
+                    String::new()
+                };
+                let font = resident_font(ui, 14.);
+                let state_width = p
+                    .layout_no_wrap(state.clone(), FontId::proportional(14.), colors.ink)
+                    .size()
+                    .x;
+                let width = p
+                    .layout_no_wrap(name.to_owned(), font.clone(), colors.ink)
+                    .size()
+                    .x
+                    + state_width
+                    + 34.;
                 let sign = Rect::from_center_size(
                     pt(x, top + size * 0.81 + 17.),
-                    Vec2::new((col_w - 24.).min(191.), 47.),
+                    Vec2::new(width.min(col_w - 24.), 30.),
                 );
-                let hit = region.union(sign);
+                let hit = region
+                    .union(Rect::from_center_size(
+                        sign.center(),
+                        Vec2::new((col_w - 24.).min(191.), 47.),
+                    ))
+                    .union(sign);
                 let response = ui.interact(hit, ui.id().with(id), Sense::click());
+                if active && reveal {
+                    response.scroll_to_me(None);
+                }
                 if response.clicked() {
                     *selected = id.into();
                 }
-                let active = *selected == id;
                 let on_team = collab::member(run, id);
                 let actor = run["actor"] == id;
-                let status = display_status(a, run);
                 let index = crate::engine::rows(project, "agents")
                     .iter()
                     .position(|other| other["id"] == id)
@@ -647,81 +730,93 @@ pub fn show(
                 } else {
                     resident(&p, home + Vec2::new(0., bob), coat, scale);
                 }
-                let bg = if active { TEAL } else { CREAM };
+                let (bg, ink) = if active {
+                    (colors.accent, colors.on_accent)
+                } else {
+                    (colors.surface, colors.ink)
+                };
                 p.rect_filled(
-                    sign.translate(Vec2::new(1., 3.)),
-                    11.,
-                    Color32::from_black_alpha(38),
+                    sign.translate(Vec2::new(0., 2.)),
+                    7.,
+                    Color32::from_black_alpha(40),
                 );
-                p.rect_filled(sign, 11., bg);
-                if response.hovered() || active {
+                p.rect_filled(sign, 7., bg);
+                if response.hovered() || response.has_focus() || active {
                     p.rect_stroke(
                         sign,
-                        11.,
-                        Stroke::new(2.0_f32, if active { CREAM } else { TEAL }),
+                        7.,
+                        Stroke::new(
+                            2.0_f32,
+                            if active {
+                                colors.on_accent
+                            } else {
+                                colors.accent
+                            },
+                        ),
                         egui::StrokeKind::Outside,
                     );
                 }
-                let ink = if active { Color32::WHITE } else { INK };
-                let dot = if active {
-                    Color32::from_rgb(255, 217, 137)
-                } else {
-                    status_color(status)
-                };
-                p.circle_filled(sign.left_top() + Vec2::new(14., 15.), 4., dot);
-                let cap = (sign.width() / 7.5) as usize;
-                text(
+                if active && !on_team {
+                    p.circle_stroke(
+                        home + Vec2::new(0., 9. * scale),
+                        10. * scale,
+                        Stroke::new(2.0_f32, colors.accent),
+                    );
+                }
+                status_mark(
                     &p,
-                    sign.left_top() + Vec2::new(25., 6.),
-                    Align2::LEFT_TOP,
-                    &short(field(a, "name", "Agent"), cap.saturating_sub(12)),
-                    15.,
+                    sign.left_center() + Vec2::new(12., 0.),
+                    status,
+                    if active { ink } else { status_ink(ui, status) },
+                );
+                caption(
+                    &p,
+                    sign.left_top() + Vec2::new(23., 5.),
+                    sign.width() - state_width - 31.,
+                    name,
+                    font,
                     ink,
                 );
-                text(
-                    &p,
-                    sign.right_top() + Vec2::new(-9., 9.),
-                    Align2::RIGHT_TOP,
-                    &status.to_uppercase(),
-                    10.,
-                    ink,
-                );
-                text(
-                    &p,
-                    sign.left_top() + Vec2::new(12., 26.),
-                    Align2::LEFT_TOP,
-                    &short(field(a, "role", ""), cap - 2),
-                    12.,
-                    ink,
-                );
+                if !state.is_empty() {
+                    text(
+                        &p,
+                        sign.right_center() - Vec2::new(9., 0.),
+                        Align2::RIGHT_CENTER,
+                        &state,
+                        14.,
+                        ink,
+                    );
+                }
                 let unread = crate::engine::rows(project, "mail")
                     .iter()
                     .filter(|m| m["read"] == false && m["to"] == id)
                     .count();
                 if unread > 0 {
-                    p.circle_filled(sign.right_top(), 12., Color32::from_rgb(162, 66, 44));
+                    p.circle_filled(sign.right_top(), 12., colors.danger);
                     text(
                         &p,
                         sign.right_top(),
                         Align2::CENTER_CENTER,
                         &unread.to_string(),
-                        12.,
-                        Color32::WHITE,
+                        13.,
+                        colors.surface,
                     );
                 }
-                response
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(format!(
-                        "{} · {}\n{}",
-                        field(a, "name", ""),
-                        status,
-                        if on_team {
-                            collab::assignment(run, id)
-                        } else {
-                            field(a, "task", "No current task")
-                        }
-                    ));
+                let task = if on_team {
+                    collab::assignment(run, id)
+                } else {
+                    field(a, "task", "No current task")
+                };
+                describe_target(
+                    response,
+                    active,
+                    format!("{name} · {} · {status}\n{task}", field(a, "role", "")),
+                );
             }
+            // Paint venue signs above the scenery, which reach the lane in compact windows.
+            let lane_y = row_top(0) + row_h + if plaza > 0. { 42. } else { 0. };
+            landmark(ui, &p, pt(w * 0.13, lane_y), true, selected);
+            landmark(ui, &p, pt(w * 0.75, lane_y), false, selected);
             for (id, pos, coat, actor) in walkers {
                 let center = pos - Vec2::new(0., 5.);
                 let response = ui.interact(
@@ -732,13 +827,18 @@ pub fn show(
                 if response.clicked() {
                     *selected = id.to_owned();
                 }
-                response
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(format!(
-                        "{} · {}",
-                        collab::who(run, id),
-                        collab::assignment(run, id)
-                    ));
+                if response.has_focus() || *selected == id {
+                    p.circle_stroke(
+                        pos + Vec2::new(0., 10.),
+                        11.,
+                        Stroke::new(2.0_f32, colors.accent),
+                    );
+                }
+                describe_target(
+                    response,
+                    *selected == id,
+                    format!("{} · {}", collab::who(run, id), collab::assignment(run, id)),
+                );
                 p.add(Shape::ellipse_filled(
                     pos + Vec2::new(0., 11.),
                     Vec2::new(10., 3.),
@@ -778,9 +878,8 @@ fn landmark(ui: &mut egui::Ui, p: &egui::Painter, center: Pos2, mail: bool, sele
     if r.clicked() {
         *selected = id.into();
     }
-    let active = *selected == id || r.hovered();
-    r.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(name);
+    let active = *selected == id || r.hovered() || r.has_focus();
+    describe_target(r, *selected == id, name.into());
     p.add(Shape::ellipse_filled(
         at(0., 5.),
         Vec2::new(30., 6.),
@@ -815,128 +914,82 @@ fn landmark(ui: &mut egui::Ui, p: &egui::Painter, center: Pos2, mail: bool, sele
         }
         p.rect_filled(area(-27., 1., 27., 6.), 1., TEAL);
     }
-    let sign = area(-39., 9., 39., 30.);
-    p.rect_filled(sign, 8., if active { TEAL } else { CREAM });
+    let sign = area(-44., 9., 44., 35.);
+    p.rect_filled(sign, 7., INK);
+    if active {
+        p.rect_stroke(
+            sign,
+            7.,
+            Stroke::new(2.0_f32, Color32::WHITE),
+            egui::StrokeKind::Outside,
+        );
+    }
     text(
         p,
         sign.center(),
         Align2::CENTER_CENTER,
         name,
-        12.,
-        if active { CREAM } else { INK },
+        13.,
+        Color32::WHITE,
     );
 }
 
-fn roster(ui: &mut egui::Ui, project: &Value, agents: &[&Value], selected: &mut String) {
+fn roster_heading(ui: &mut egui::Ui, visible: usize, total: usize) {
+    ui.horizontal(|ui| {
+        ui.heading("Operations");
+        let count = if visible == total {
+            total.to_string()
+        } else {
+            format!("{visible} of {total}")
+        };
+        let noun = if total == 1 { "resident" } else { "residents" };
+        ui.colored_label(palette(ui.ctx()).muted, format!("{count} {noun}"));
+    });
+}
+
+fn roster(
+    ui: &mut egui::Ui,
+    project: &Value,
+    agents: &[&Value],
+    selected: &mut String,
+    mut reveal: bool,
+) {
     let run = collab::current(project).unwrap_or(&Value::Null);
-    let mut moved = false;
     if !ui.ctx().wants_keyboard_input() {
-        let index = agents
-            .iter()
-            .position(|a| a["id"] == *selected)
-            .unwrap_or(0);
+        let index = agents.iter().position(|a| a["id"] == *selected);
         let next = ui.input(|i| {
             if i.key_pressed(egui::Key::ArrowDown) {
-                Some((index + 1) % agents.len())
+                Some(index.map_or(0, |i| (i + 1) % agents.len()))
             } else if i.key_pressed(egui::Key::ArrowUp) {
-                Some((index + agents.len() - 1) % agents.len())
+                Some((index.unwrap_or(0) + agents.len() - 1) % agents.len())
             } else if i.key_pressed(egui::Key::Enter) {
-                Some(index)
+                Some(index.unwrap_or(0))
             } else {
                 None
             }
         });
         if let Some(i) = next {
             *selected = field(agents[i], "id", "").into();
-            moved = true;
+            reveal = true;
         }
     }
-    ui.label(
-        egui::RichText::new(format!("Operations   /   {} residents", agents.len()))
-            .size(20.)
-            .color(INK),
-    );
+    let colors = palette(ui.ctx());
     egui::ScrollArea::vertical().id_salt("ops").show(ui, |ui| {
-        let width = ui.available_width();
         if !run.is_null() {
             collab::operations(ui, run, selected);
         }
+        let width = ui.available_width();
+        let narrow = width < 510.;
+        ui.spacing_mut().item_spacing.y = 0.;
         for a in agents {
             let id = field(a, "id", "");
-            let on_team = collab::member(run, id);
-            let status = if on_team {
-                if run["actor"] == id {
-                    "running"
-                } else {
-                    "team"
-                }
-            } else {
-                field(a, "status", "idle")
-            };
-            let (r, response) = ui.allocate_exact_size(Vec2::new(width, 88.), Sense::click());
-            if response.clicked() {
-                *selected = id.into();
-            }
-            if moved && *selected == id {
-                response.scroll_to_me(None);
-            }
-            let p = ui.painter_at(r);
-            p.rect_filled(
-                r,
-                10.,
-                if *selected == id {
-                    crate::ui::SOFT
-                } else {
-                    CREAM
-                },
-            );
-            if *selected == id || response.hovered() {
-                p.rect_stroke(r, 10., Stroke::new(2.0_f32, TEAL), egui::StrokeKind::Inside);
-            }
-            let pt = |x, y| r.min + Vec2::new(x, y);
-            let left = (width * 0.34).min(230.);
-            let first = (left / 8.) as usize;
-            let rest = ((width - left - 15.) / 7.8) as usize;
-            p.circle_filled(pt(17., 20.), 5., status_color(status));
-            text(
-                &p,
-                pt(30., 10.),
-                Align2::LEFT_TOP,
-                &short(field(a, "name", ""), first - 5),
-                16.,
-                INK,
-            );
-            text(
-                &p,
-                pt(14., 35.),
-                Align2::LEFT_TOP,
-                &short(field(a, "role", ""), first - 2),
-                13.,
-                MUTED,
-            );
-            let (state, task, detail, event) = if on_team {
-                let location = if gathering(run, id) {
-                    if run["phase"] == "meeting" {
-                        "Town center"
-                    } else {
-                        "Office pod"
-                    }
-                } else {
-                    "On team"
-                };
+            let name = field(a, "name", "Agent");
+            let role = field(a, "role", "");
+            let status = display_status(a, run);
+            let (task, detail, event) = if collab::member(run, id) {
                 (
-                    if run["actor"] == id {
-                        "Taking a turn".into()
-                    } else {
-                        location.into()
-                    },
                     collab::assignment(run, id),
-                    format!(
-                        "{} · {} · {}",
-                        collab::runtime(&run["brief"]),
-                        s(run, "phase"),
-                        location
-                    ),
+                    format!("{} · {}", collab::runtime(&run["brief"]), s(run, "phase")),
                     rows(run, "log")
                         .iter()
                         .rev()
@@ -946,45 +999,155 @@ fn roster(ui: &mut egui::Ui, project: &Value, agents: &[&Value], selected: &mut 
                 )
             } else {
                 (
-                    format!("{}   ·   {} queued", status, rows(a, "queue").len()),
-                    field(a, "task", "No current task"),
+                    s(a, "task"),
                     format!("{} / {}", field(a, "provider", ""), field(a, "model", "")),
                     rows(project, "events")
                         .iter()
                         .find(|e| e["agent"] == id)
                         .map(|e| s(e, "text"))
-                        .unwrap_or("No activity yet"),
+                        .unwrap_or_default(),
                 )
             };
-            text(&p, pt(14., 59.), Align2::LEFT_TOP, &state, 12., TEAL);
-            let task = task.replace(['\n', '\r'], " ");
-            text(
-                &p,
-                pt(left, 10.),
-                Align2::LEFT_TOP,
-                &short(&task, rest),
-                14.,
-                INK,
+            let (r, response) = ui.allocate_exact_size(
+                Vec2::new(width, if narrow { 94. } else { 74. }),
+                Sense::click(),
             );
-            text(
-                &p,
-                pt(left, 35.),
-                Align2::LEFT_TOP,
-                &short(&detail, rest),
-                13.,
-                TEAL,
+            if response.clicked() {
+                *selected = id.into();
+            }
+            let active = *selected == id;
+            if reveal && active {
+                response.scroll_to_me(None);
+            }
+            let p = ui.painter_at(r);
+            let pt = |x, y| r.min + Vec2::new(x, y);
+            p.rect_filled(r, 0., if active { colors.soft } else { colors.surface });
+            if response.hovered() && !active {
+                p.rect_filled(r, 0., colors.soft.gamma_multiply(0.5));
+            }
+            p.hline(
+                r.x_range(),
+                r.bottom() - 0.5,
+                Stroke::new(1.0_f32, colors.border),
             );
-            text(
+            if active {
+                p.rect_filled(
+                    Rect::from_min_size(r.min, Vec2::new(3., r.height())),
+                    0.,
+                    colors.accent,
+                );
+            }
+            let state = match status {
+                "turn" => "Taking a turn",
+                "team" => "On team",
+                "pod" => "Office pod",
+                "meeting" => "Meeting",
+                "idle" => "Idle",
+                "running" => "Running",
+                "waiting" => "Waiting",
+                "stopped" => "Stopped",
+                "blocked" => "Blocked",
+                "unknown" => "Unknown",
+                "queued" => "Queued",
+                other => other,
+            };
+            let right = width - 114.;
+            let left = if narrow {
+                16.
+            } else {
+                (width * 0.32).min(260.)
+            };
+            let name_width = if narrow { right - 28. } else { left - 32. };
+            caption(
                 &p,
-                pt(left, 59.),
-                Align2::LEFT_TOP,
-                &short(&event.replace(['\n', '\r'], " "), rest),
-                12.,
-                MUTED,
+                pt(16., if narrow { 9. } else { 15. }),
+                name_width,
+                name,
+                resident_font(ui, 17.),
+                colors.ink,
             );
-            response
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("{task}\n{detail}\n{event}"));
+            caption(
+                &p,
+                pt(16., if narrow { 31. } else { 40. }),
+                name_width,
+                role,
+                FontId::proportional(14.),
+                colors.muted,
+            );
+            let task_width = if narrow {
+                width - 32.
+            } else {
+                right - left - 12.
+            };
+            let first = if narrow { 51. } else { 16. };
+            let center = if narrow { 61. } else { 27. };
+            let both = !task.is_empty() && !event.is_empty();
+            if !task.is_empty() {
+                caption(
+                    &p,
+                    pt(left, if both { first } else { center }),
+                    task_width,
+                    task,
+                    FontId::proportional(15.),
+                    colors.ink,
+                );
+            }
+            if !event.is_empty() {
+                let y = if both { first + 22. } else { center };
+                caption(
+                    &p,
+                    pt(left, y),
+                    task_width,
+                    event,
+                    FontId::proportional(13.),
+                    colors.muted,
+                );
+            } else if task.is_empty() {
+                text(
+                    &p,
+                    pt(left, center),
+                    Align2::LEFT_TOP,
+                    "—",
+                    15.,
+                    colors.muted,
+                );
+            }
+            let color = status_ink(ui, status);
+            let queued = rows(a, "queue").len();
+            let y = if narrow || queued > 0 { 18. } else { 28. };
+            status_mark(&p, pt(right, y + 9.), status, color);
+            caption(
+                &p,
+                pt(right + 12., y),
+                96.,
+                state,
+                FontId::proportional(14.),
+                color,
+            );
+            if queued > 0 {
+                caption(
+                    &p,
+                    pt(right + 12., y + 21.),
+                    96.,
+                    &format!("{queued} queued"),
+                    FontId::proportional(13.),
+                    colors.muted,
+                );
+            }
+            describe_target(
+                response,
+                active,
+                [
+                    format!("{name} · {role} · {state}"),
+                    detail,
+                    task.to_owned(),
+                    event.to_owned(),
+                ]
+                .into_iter()
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            );
         }
     });
 }
@@ -1000,8 +1163,59 @@ mod tests {
         assert!(matches(&agent, "  "));
     }
     #[test]
-    fn short_text_preserves_unicode_boundaries() {
-        assert_eq!(short("éclair", 4), "écl…");
+    fn narrow_captions_elide_wide_glyphs_without_wrapping() {
+        let ctx = egui::Context::default();
+        let frame = ctx.run(Default::default(), |ctx| {
+            caption(
+                &ctx.debug_painter(),
+                Pos2::ZERO,
+                62.,
+                "éclair WWWWW\nmore",
+                FontId::proportional(17.),
+                INK,
+            );
+        });
+        assert!(
+            frame
+                .shapes
+                .iter()
+                .any(|shape| matches!(&shape.shape, Shape::Text(t)
+            if t.galley.elided && t.galley.rows.len() == 1 && t.galley.size().x <= 62.))
+        );
+    }
+
+    #[test]
+    fn roster_keys_wrap_inside_the_filtered_rows() {
+        let project = serde_json::json!({"agents":[
+            {"id":"a", "name":"Ada", "status":"idle"},
+            {"id":"b", "name":"Ben", "status":"running"},
+            {"id":"c", "name":"Cal", "status":"idle"}
+        ]});
+        let ctx = egui::Context::default();
+        let mut selected = "b".to_owned();
+        let mut motion = Motion::default();
+        let mut press = |key| {
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show(ui, &project, &mut selected, true, &mut motion, "", 2);
+                });
+            });
+            selected.clone()
+        };
+        assert_eq!(press(egui::Key::ArrowDown), "a");
+        assert_eq!(press(egui::Key::ArrowUp), "c");
+        assert_eq!(press(egui::Key::Enter), "c");
+        assert_eq!(press(egui::Key::ArrowDown), "a");
     }
 
     #[test]

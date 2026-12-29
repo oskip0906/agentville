@@ -141,14 +141,15 @@ pub(super) fn editor(ui: &mut Ui, c: &mut Value, picker: &mut Option<FolderPicke
     } else {
         c["exclude"] = json!(excluded);
     }
-    field(ui, c, "deps", "Advanced · custom dependency mounts", 2);
-    small(
-        ui,
-        "One ABSOLUTE_SOURCE => DEST per line. Use a relative destination, @tools for a toolchain or @cargo for the Cargo cache.",
-    );
-    ui.collapsing("Dependency examples", |ui| {
-        ui.monospace("/opt/app/node_modules => node_modules\n/opt/app/.venv => .venv\n/opt/sdk => @tools\n/home/me/.cargo => @cargo");
-    });
+    egui::CollapsingHeader::new("Custom dependency mounts")
+        .default_open(!s(c, "deps").is_empty())
+        .show(ui, |ui| {
+            field(ui, c, "deps", "One ABSOLUTE_SOURCE => DEST per line", 2);
+            small(ui, "Use a relative destination, @tools for a toolchain or @cargo for the Cargo cache.");
+            ui.collapsing("Dependency examples", |ui| {
+                ui.monospace("/opt/app/node_modules => node_modules\n/opt/app/.venv => .venv\n/opt/sdk => @tools\n/home/me/.cargo => @cargo");
+            });
+        });
     ui.colored_label(palette(ui.ctx()).danger, "Only mount trusted dependencies. Checks can read mounted files and expose their contents in output. Keep secrets out.");
     ui.colored_label(palette(ui.ctx()).danger, PRIVACY);
 }

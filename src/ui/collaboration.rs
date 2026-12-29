@@ -198,7 +198,7 @@ fn pod(ui: &mut Ui, run: &Value) {
         if s(t, "artifact").is_empty() {
             small(ui, "No artifact submitted");
         } else {
-            small(ui, "ARTIFACT");
+            small(ui, "Artifact");
             ui.label(s(t, "artifact"));
         }
     }
@@ -225,24 +225,39 @@ fn log(ui: &mut Ui, run: &Value) {
 
 pub(super) fn evidence(ui: &mut Ui, run: &Value, current: Option<&mut App>) {
     let b = &run["brief"];
-    title(ui, &format!("{} · {}", runtime(b), s(run, "status")));
-    if run["status"] == "running" {
+    let running = run["status"] == "running";
+    if running {
         ui.strong(turn(run));
-    } else {
-        ui.strong(progress(run));
-    }
-    ui.label(s(run, "summary"));
-    if run["override"] == true {
+    } else if run["override"] == true {
         ui.colored_label(
             palette(ui.ctx()).danger,
             "Manual override · project open. Original verdict retained.",
         );
-    } else if run["status"] != "running" {
+    } else {
         ui.strong(if run["projectComplete"] == true {
             "Project complete"
         } else {
             "Project open"
         });
+    }
+    small(ui, format!("{} · {}", runtime(b), s(run, "status")));
+    if !s(run, "summary").is_empty() {
+        ui.label(s(run, "summary"));
+    }
+    // The board holds the team's work. A log entry only describes the last turn.
+    let result = s(&run["pod"], "result");
+    if !running && !result.is_empty() && !coding::selected(b) {
+        title(
+            ui,
+            if !live(b) {
+                "Simulated result"
+            } else if run["projectComplete"] == true && run["override"] != true {
+                "Team result"
+            } else {
+                "Proposed result"
+            },
+        );
+        ui.label(RichText::new(result).size(16.));
     }
     if coding::selected(b) {
         ui.push_id(s(run, "id"), |ui| {
@@ -252,23 +267,23 @@ pub(super) fn evidence(ui: &mut Ui, run: &Value, current: Option<&mut App>) {
             }
         });
     }
-    if run["status"] != "running" && s(run, "check").is_empty() {
-        small(ui, "No independent check recorded.");
-    }
     for (key, caption) in [
-        ("check", "Independent check"),
         ("decision", "Chief’s verdict"),
+        ("check", "Independent check"),
     ] {
         if !s(run, key).is_empty() {
             title(ui, caption);
             ui.label(s(run, key));
         }
     }
-    ui.push_id(s(run, "id"), |ui| {
-        if let Some(e) = rows(run, "log").last() {
-            small(ui, format!("Latest · {}", who(run, s(e, "agent"))));
-            ui.label(s(e, "text"));
+    if !running {
+        if s(run, "check").is_empty() {
+            small(ui, "No independent check recorded.");
         }
+        small(ui, progress(run));
+    }
+    ui.separator();
+    ui.push_id(s(run, "id"), |ui| {
         ui.collapsing("Chief & team log", |ui| log(ui, run));
         ui.collapsing("Mail & replies", |ui| mail(ui, run));
         ui.collapsing("Town meeting", |ui| meeting(ui, run));
@@ -327,7 +342,9 @@ pub(super) fn navigation(run: &Value) -> [(&'static str, String); 3] {
 }
 
 pub(crate) fn operations(ui: &mut Ui, run: &Value, selected: &mut String) {
-    if run["status"] != "running" {
+    if run["status"] == "running" {
+        ui.strong(turn(run));
+    } else {
         small(ui, format!("Last workflow · {}", s(run, "status")));
     }
     let mut link = |id: &str, label: String| {
@@ -336,6 +353,7 @@ pub(crate) fn operations(ui: &mut Ui, run: &Value, selected: &mut String) {
                 egui::Button::new(
                     RichText::new(label.replace(['\n', '\r'], " ")).color(palette(ui.ctx()).accent),
                 )
+                .frame(false)
                 .truncate(),
             )
             .clicked()
@@ -384,15 +402,17 @@ impl App {
                     ),
                 );
                 small(ui, turn(run));
+                ui.horizontal_wrapped(|ui| {
+                    self.stop_workflow(ui, run);
+                    if ui.button("View team workflow").clicked() {
+                        self.selected = "workflow".into();
+                    }
+                });
                 ui.label(assignment(run, &panel));
                 if let Some(entry) = rows(run, "log").iter().rev().find(|e| e["agent"] == panel) {
                     title(ui, "Latest workflow activity");
                     ui.label(s(entry, "text"));
                 }
-                if primary(ui, "View team workflow") {
-                    self.selected = "workflow".into();
-                }
-                self.stop_workflow(ui, run);
                 small(
                     ui,
                     "Direct tasks and resident history are separate. Stop the workflow to take over.",
@@ -421,9 +441,7 @@ impl App {
                     self.selected = "workflow".into();
                     return;
                 }
-                ui.collapsing("Separate local records & controls", |ui| {
-                    self.inspect(ui, p, conn)
-                });
+                ui.collapsing("Local records & controls", |ui| self.inspect(ui, p, conn));
                 ui.separator();
                 show(ui, run);
                 return;

@@ -39,26 +39,28 @@ fn evidence(ui: &mut Ui, run: &Value, current: Option<&mut App>) {
             "User override · project open for manual work. Original result retained.",
         );
     }
-    small(ui, format!("Revision {} · {}", b["revision"], team(b)));
-    for (i, assignment) in rows(run, "assignments").iter().enumerate() {
-        ui.label(format!(
-            "{} · periods {}–{}",
-            s(&b["team"][i + 1], "name"),
-            assignment["start"],
-            assignment["end"]
-        ));
-        if let Some(step) = rows(run, "steps").get(i) {
-            small(
-                ui,
-                format!(
-                    "Starting backlog {} · after each period {}",
-                    step["incoming"], step["trace"]
-                ),
-            );
-        } else {
-            small(ui, "No result yet");
+    ui.collapsing("Assignments & backlog", |ui| {
+        small(ui, format!("Revision {} · {}", b["revision"], team(b)));
+        for (i, assignment) in rows(run, "assignments").iter().enumerate() {
+            ui.label(format!(
+                "{} · periods {}–{}",
+                s(&b["team"][i + 1], "name"),
+                assignment["start"],
+                assignment["end"]
+            ));
+            if let Some(step) = rows(run, "steps").get(i) {
+                small(
+                    ui,
+                    format!(
+                        "Starting backlog {} · after each period {}",
+                        step["incoming"], step["trace"]
+                    ),
+                );
+            } else {
+                small(ui, "No result yet");
+            }
         }
-    }
+    });
     ui.collapsing("Run details", |ui| {
         ui.label(describe(b));
         small(ui, format!("Run {}", s(run, "id")));
@@ -352,27 +354,32 @@ impl App {
         }
     }
 
+    fn take_over(&mut self, ui: &mut Ui, run: &Value) {
+        if run["override"] != true
+            && ui
+                .button("Take over")
+                .on_hover_text("Stop this workflow and keep the project open for manual work.")
+                .clicked()
+        {
+            self.send(json!({"type":"takeOver","run":run["id"]}), "");
+        }
+    }
+
     pub(super) fn workflow_panel(&mut self, ui: &mut Ui, p: &Value) {
         let b = &p["brief"];
         let run = &p["workflow"];
         heading(ui, "Team workflow");
         if !run.is_null() && run["brief"]["revision"] == b["revision"] {
-            ui.horizontal_wrapped(|ui| {
-                if active(p) {
+            if active(p) {
+                ui.horizontal_wrapped(|ui| {
                     self.stop_workflow(ui, run);
-                }
-                if run["override"] != true
-                    && ui
-                        .button("Take over")
-                        .on_hover_text(
-                            "Stop this workflow and keep the project open for manual work.",
-                        )
-                        .clicked()
-                {
-                    self.send(json!({"type":"takeOver","run":run["id"]}), "");
-                }
-            });
+                    self.take_over(ui, run);
+                });
+            }
             evidence(ui, run, Some(self));
+            if !active(p) {
+                self.take_over(ui, run);
+            }
             ui.separator();
         }
         if !active(p) {
@@ -385,9 +392,12 @@ impl App {
                         "Scripted demo · offline, no model calls".into()
                     });
                 }
-                ui.label(describe(b));
-                coding::saved(ui, b);
-                small(ui, team(b));
+                ui.label(s(b, "objective"));
+                ui.collapsing("Scope & team", |ui| {
+                    ui.label(describe(b));
+                    coding::saved(ui, b);
+                    small(ui, team(b));
+                });
                 if b["mode"] == "supervised" {
                     small(
                         ui,
@@ -455,9 +465,6 @@ impl App {
 
     fn brief_editor(&mut self, ui: &mut Ui, p: &Value) {
         let b = &p["brief"];
-        if b.is_null() {
-            title(ui, "Shared brief");
-        }
         let key = self.key("brief");
         let mut base = json!({"type":"saveBrief","revision":b["revision"],"mode":b["mode"].as_str().unwrap_or("supervised"),
             "members":rows(p,"agents").iter().filter(|a| b.is_null() || rows(b,"members").contains(&a["id"]) || a["chief"]==true).map(|a| &a["id"]).collect::<Vec<_>>()});
@@ -474,7 +481,7 @@ impl App {
         base["coding"] = coding::request(&b["coding"]);
         let mut f = self.drafts.get(&key, base.clone());
         let before = f["mode"].clone();
-        title(ui, "Workflow runtime");
+        ui.label("Runtime");
         let mut options = vec![
             ("supervised".into(), "Supervised work".into()),
             ("queue".into(), "Offline queue simulation".into()),
@@ -516,7 +523,7 @@ impl App {
         }
         if coding::selected(&f) {
             coding::requirements(ui, coding::repository(&f));
-        } else if ui.button("Load queue example").clicked() {
+        } else if f["mode"] == "queue" && ui.button("Load queue example").clicked() {
             f["mode"] = json!("queue");
             f["objective"] = json!("Check lunch-hour service capacity");
             f["context"] = json!("Six ten-minute periods at a café, starting with an empty line.");
@@ -956,6 +963,48 @@ mod tests {
         assert!(commands.try_recv().is_err());
     }
 
+    #[test]
+    fn resident_mode_switch_is_local_in_both_views() {
+        for (operations, provider, label, size) in [
+            (false, "sim", "Simulator", egui::vec2(900., 590.)),
+            (true, "t3", "T3", egui::vec2(1500., 950.)),
+        ] {
+            let mut p = project("supervised");
+            p["agents"][1]["provider"] = json!(provider);
+            let (mut app, commands) = app_for_render(&p);
+            app.operations = operations;
+            app.selected = "Bee".into();
+            controls(&mut app, size)(label, None);
+            assert!(app.direct.legacy);
+            controls(&mut app, size)("Direct AI", None);
+            assert!(!app.direct.legacy);
+            assert!(commands.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn stop_targets_the_current_attempt_even_with_a_long_task_and_output() {
+        let mut p = project("supervised");
+        let a = &mut p["agents"][1];
+        a["status"] = json!("running");
+        a["task"] = json!("A long task. ".repeat(400));
+        a["output"] = json!("Working. ".repeat(400));
+        a["attempt"] = json!("current-attempt");
+        for operations in [false, true] {
+            let (mut app, commands) = app_for_render(&p);
+            app.operations = operations;
+            app.selected = "Bee".into();
+            controls(&mut app, egui::vec2(900., 590.))("Stop", None);
+            let Message::Command(command) = commands.try_recv().unwrap() else {
+                panic!()
+            };
+            assert_eq!(command["type"], "stop");
+            assert_eq!(command["attempt"], "current-attempt");
+            assert_eq!(command["agent"], "Bee");
+            assert!(commands.try_recv().is_err());
+        }
+    }
+
     fn render(app: &mut App, panel: &str, operations: bool) -> String {
         let ctx = egui::Context::default();
         theme(&ctx);
@@ -983,6 +1032,21 @@ mod tests {
     }
 
     mod coding;
+
+    #[test]
+    fn roster_uses_one_dash_only_when_neither_task_nor_activity_exists() {
+        let mut p = project("supervised");
+        p["agents"][1]["task"] = json!("Inspect the footbridge");
+        p["events"] = json!([{"agent":"Cal", "text":"Review completed"}]);
+        let (mut app, commands) = app_for_render(&p);
+        let text = render(&mut app, "Ari", true);
+        assert_eq!(text.lines().filter(|line| *line == "—").count(), 1);
+        assert!(text.contains("Inspect the footbridge"));
+        assert!(text.contains("Review completed"));
+        assert!(!text.contains("No current task"));
+        assert!(!text.contains("No activity yet"));
+        assert!(commands.try_recv().is_err());
+    }
 
     #[test]
     fn town_and_operations_show_only_current_turns_and_match_receipts_to_replies() {
@@ -1061,9 +1125,16 @@ mod tests {
         p["workflow"]["projectComplete"] = json!(true);
         let (mut done, _) = app_for_render(&p);
         let text = render(&mut done, "workflow", false);
-        for word in ["Project complete", "Paths verified", "Accept map"] {
+        for word in [
+            "Project complete",
+            "Paths verified",
+            "Accept map",
+            "Team result",
+            "River crossing",
+        ] {
             assert!(text.contains(word));
         }
+        assert!(text.find("River crossing").unwrap() < text.find("Chief & team log").unwrap());
         p["brief"]["revision"] = json!(5);
         assert!(collaboration::current(&p).is_none());
         let (mut revised, _) = app_for_render(&p);
