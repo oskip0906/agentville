@@ -1,3 +1,4 @@
+import { palette } from './appearance.js'
 import { residents } from './residents.js'
 import { labels, navigation } from './controls.js'
 
@@ -28,7 +29,6 @@ try {
 function start() {
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: false })
   const scene = new T.Scene()
-  scene.background = new T.Color(0xffe6c0)
   scene.fog = new T.Fog(0xffebca, 42, 77)
   const sun = new T.DirectionalLight(0xffdfaa, 4.05)
   sun.position.set(-29, 25, 14)
@@ -61,6 +61,7 @@ function start() {
     last = 0,
     scale = Math.min(Math.max(1.28, devicePixelRatio), 1.6),
     slow = 0
+  let appearance
   const pins = labels(select)
   const controls = navigation(canvas, target, invalidate, (p) => {
     const id = people.pick(p, camera)
@@ -75,6 +76,18 @@ function start() {
   }
   function update(next) {
     if (failed) return
+    if (!appearance || next.palette !== state.palette) {
+      appearance = palette(next.palette)
+      const root = document.documentElement
+      root.style.colorScheme = appearance.scheme
+      root.dataset.scheme = appearance.scheme
+      for (const [name, color] of Object.entries(appearance.colors))
+        root.style.setProperty('--' + name, color)
+      scene.background = new T.Color(appearance.haze)
+      scene.fog.color = new T.Color(appearance.haze)
+      sun.color = new T.Color(appearance.sunlight)
+      people.tint(appearance.colors)
+    }
     const changed = next.projectId !== state.projectId
     const selectionChanged = next.selected !== state.selected
     if (changed) {

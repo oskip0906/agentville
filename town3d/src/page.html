@@ -13,8 +13,16 @@
         font:
           13px system-ui,
           sans-serif;
-        color: #253439;
+        --attention: #815300;
+        --danger: #ac2b36;
+        --success: #19663f;
+        color: var(--ink);
         background: #eedec0;
+      }
+      :root[data-scheme="dark"] {
+        --attention: #ffcd78;
+        --danger: #ff9da4;
+        --success: #83dda8;
       }
       body {
         margin: 0;
@@ -39,51 +47,46 @@
         cursor: pointer;
         background: transparent;
       }
-      button:focus-visible,
-      select:focus-visible,
-      canvas:focus-visible {
-        outline: 3px solid #23b9a5;
-        outline-offset: -3px;
-      }
       #pins button,
       nav,
-      #people {
+      #people,
+      #detail {
         position: absolute;
-        box-shadow:
-          0 2px 5px #20130036,
-          0 5px 16px #20130023;
-        background: #fffdf5;
-        border-radius: 9px;
+        box-shadow: 0 2px 6px #15171538;
+        background: var(--surface);
+        border-radius: 7px;
       }
       nav {
         display: flex;
         align-items: center;
-        bottom: 14px;
-        right: 14px;
-        padding: 3px;
+        bottom: 8px;
+        right: 8px;
+        padding: 2px;
       }
       nav button {
         display: grid;
         place-content: center;
-        width: 34px;
-        height: 34px;
-        border-radius: 7px;
+        width: 32px;
+        height: 32px;
+        border-radius: 5px;
       }
       nav button:hover,
-      #people:hover {
-        background: #e1eee8;
+      #people:hover,
+      #pins button:hover {
+        color: var(--ink);
+        background: var(--soft);
       }
       nav span {
-        height: 18px;
+        height: 16px;
         width: 1px;
-        background: #dedbd1;
+        background: var(--border);
         margin: 0 2px;
       }
       svg {
-        width: 17px;
-        height: 17px;
+        width: 16px;
+        height: 16px;
         stroke: currentColor;
-        stroke-width: 1.7;
+        stroke-width: 1.8;
         stroke-linecap: round;
         stroke-linejoin: round;
         fill: none;
@@ -94,71 +97,111 @@
         display: flex;
         align-items: center;
         gap: 6px;
-        height: 26px;
+        height: 28px;
         padding: 0 9px;
-        border-radius: 7px;
-        font-size: 12px;
         font-weight: 600;
         white-space: nowrap;
       }
       #pins button::before {
         content: '';
         position: absolute;
-        inset: -3px;
-      }
-      #pins button::after {
-        content: '';
-        position: absolute;
-        left: calc(50% - 4px);
-        bottom: -4px;
-        width: 8px;
-        height: 8px;
-        background: inherit;
-        transform: rotate(45deg);
-        border-bottom-right-radius: 2px;
+        inset: -2px;
       }
       #pins b {
         overflow: hidden;
         text-overflow: ellipsis;
-        max-width: min(156px, 32vw);
-        font-weight: 600;
+        max-width: min(156px, 28vw);
+        font-weight: inherit;
       }
       #pins button.venue {
-        background: #243438ef;
-        color: #fffdf5;
-        height: 29px;
+        background: #243438;
+        color: white;
       }
-      #pins button:hover,
+      #pins button.venue:not(.active):hover {
+        background: #41565b;
+      }
       #pins button.active {
-        background: #17685e;
-        color: #fffdf5;
-        box-shadow:
-          0 0 0 2px ivory,
-          0 0 0 4px #17685e,
-          0 4px 15px #16201699;
+        background: var(--accent);
+        color: var(--on-accent);
+        box-shadow: 0 0 0 2px var(--surface), 0 3px 8px #15171555;
+      }
+      #pins button.active:hover b {
+        text-decoration: underline;
+        text-underline-offset: 2px;
       }
       #pins i {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: currentColor;
+        color: var(--muted);
+      }
+      #pins i[data-status="running"] {
+        width: 14px;
+        height: 14px;
+        background: currentColor;
+        color: var(--success);
+        clip-path: polygon(0 45%, 21% 45%, 39% 5%, 61% 65%, 72% 40%, 100% 40%, 100% 55%, 82% 55%, 60% 100%, 38% 41%, 31% 60%, 0 60%);
+      }
+      #pins i[data-status="waiting"],
+      #pins i[data-status="blocked"],
+      #pins i[data-status="unknown"] {
         width: 9px;
         height: 9px;
-        border-radius: 50%;
-        box-shadow: 0 0 0 1px #ffffff85;
+        border-radius: 2px;
+        transform: rotate(45deg);
+        color: var(--danger);
+      }
+      #pins i[data-status="queued"],
+      #pins i[data-status="waiting"] {
+        color: var(--attention);
+      }
+      #pins i[data-status="queued"] {
+        background: transparent;
+        border: 2px solid;
+      }
+      #pins button.active i {
+        color: inherit;
       }
       #people {
-        bottom: 14px;
-        left: 14px;
-        padding: 0 9px;
+        bottom: 8px;
+        left: 8px;
+        padding: 0 8px;
         width: 140px;
-        max-width: calc(100vw - 228px);
-        height: 40px;
+        max-width: calc(100vw - 198px);
+        height: 36px;
         font-weight: 600;
+        border: 1px solid var(--muted);
       }
-      @media (max-width: 355px) {
+      #people option {
+        background: var(--surface);
+        color: var(--ink);
+      }
+      @media (max-width: 330px) {
         #people {
-          bottom: 63px;
-          left: auto;
-          right: 14px;
-          max-width: 75vw;
+          bottom: 52px;
+          max-width: calc(100vw - 16px);
         }
+      }
+      #pins button:focus-visible,
+      nav button:focus-visible,
+      #people:focus-visible {
+        z-index: 1;
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+        box-shadow: 0 0 0 2px var(--surface);
+      }
+      canvas:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: -4px;
+        box-shadow: inset 0 0 0 6px var(--surface);
+      }
+      #detail {
+        max-width: calc(100vw - 32px);
+        overflow-wrap: anywhere;
+        padding: 6px 8px;
+        pointer-events: none;
+        z-index: 2;
       }
       #failure {
         position: absolute;
@@ -173,6 +216,7 @@
       aria-label="Town. Drag to orbit, Shift-drag to pan. Use arrow keys, Shift and arrows, plus or minus, and Home to reset."
     ></canvas>
     <div id="pins"></div>
+    <div id="detail" aria-hidden="true" hidden></div>
     <select id="people" aria-label="Find a resident or landmark"></select>
     <nav aria-label="Town camera">
       <button title="Orbit left (Left arrow)" aria-label="Orbit left">

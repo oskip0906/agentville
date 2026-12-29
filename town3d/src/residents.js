@@ -68,6 +68,10 @@ export function residents(scene, mats) {
     circle.position.y = r * 0.17
     ring.add(circle)
   }
+  function tint({ surface, accent }) {
+    ring.children[0].material.color = new T.Color(surface)
+    ring.children[1].material.color = new T.Color(accent)
+  }
   scene.add(ring)
   const box = new T.BoxGeometry()
   const proxy = new T.MeshBasicMaterial({ visible: false })
@@ -161,5 +165,5 @@ export function residents(scene, mats) {
     if (envelope.visible && ray.intersectObject(envelope).length) return 'mail'
     return hits[0]?.object.userData.id
   }
-  return { update, animate, pick }
+  return { update, animate, pick, tint }
 }

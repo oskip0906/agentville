@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { placeLabel } from './layout.js'
+import { placeLabel, priority } from './layout.js'
 
 const icons = {
   meeting: 'M2 20h20M5 17V9m5 8V9m4 8V9m5 8V9M2 7h20L12 2z',
@@ -39,7 +39,29 @@ export function labels(select) {
   const pins = document.querySelector('#pins')
   const menu = document.querySelector('#people')
   const nav = document.querySelector('nav')
+  const detail = document.querySelector('#detail')
   let labels = []
+  let selectedFace
+  function describe() {
+    const focused = pins.querySelector('button:focus-visible')
+    const button = focused || pins.querySelector('button:hover')
+    const name = button?.querySelector('b')
+    detail.hidden = !name || button.style.visibility === 'hidden' ||
+      (!focused && name.scrollWidth <= name.clientWidth)
+    if (detail.hidden) return
+    detail.textContent = button.getAttribute('aria-label')
+    const rect = button.getBoundingClientRect()
+    const left = Math.max(8, Math.min(rect.left, innerWidth - detail.offsetWidth - 8))
+    const above = rect.top - detail.offsetHeight - 8
+    const bottom = innerHeight - detail.offsetHeight - 52
+    let top = above
+    if (above < 8 || (selectedFace && rect.top > selectedFace.top && above <= selectedFace.bottom))
+      top = selectedFace && selectedFace.bottom >= bottom ? 8 : bottom
+    detail.style.left = left + 'px'
+    detail.style.top = top + 'px'
+  }
+  for (const event of ['focusin', 'focusout', 'pointerover', 'pointerout'])
+    pins.addEventListener(event, () => requestAnimationFrame(describe))
   menu.onchange = () => {
     if (menu.value) select(menu.value, true)
     menu.selectedIndex = 0
@@ -49,6 +71,7 @@ export function labels(select) {
     button.dataset.id = id
     bindPin(button, () => select(id, false))
     const badge = model ? document.createElement('i') : null
+    const status = model ? document.createElement('span') : null
     if (badge) button.append(badge)
     else {
       button.className = 'venue'
@@ -57,8 +80,9 @@ export function labels(select) {
     }
     const name = document.createElement('b')
     button.append(name)
+    if (status) button.append(status)
     pins.append(button)
-    return { button, badge, name }
+    return { button, badge, name, status }
   }
   function update(items, selected, projectChanged) {
     // A host refresh can land between pointerdown and pointerup. Keep each
@@ -68,53 +92,63 @@ export function labels(select) {
       pins.replaceChildren()
       previous.clear()
     }
-    menu.replaceChildren(new Option('Find in town', ''))
+    if (!menu.length) menu.add(new Option('Find in town', ''))
     labels = items
-      .map((a) => {
+      .map((a, index) => {
         const active = a.id === selected
         const pin = previous.get(a.id) || createPin(a)
         previous.delete(a.id)
-        const { button, badge, name } = pin
+        const { button, badge, name, status } = pin
         if (badge) {
-          badge.style.background =
-            {
-              running: '#21846c',
-              waiting: '#cd852f',
-              queued: '#cd852f',
-              blocked: '#b54229',
-              unknown: '#b54229',
-              stopped: '#807970',
-            }[a.status] || '#819d87'
-          const alert = a.status === 'blocked' || a.status === 'unknown'
-          badge.style.borderRadius = alert ? '2px' : ''
-          badge.style.transform = alert ? 'rotate(45deg)' : ''
+          badge.dataset.status = a.status
+          status.hidden = !active || !a.status
+          status.textContent = '· ' + a.status
         }
-        name.textContent = a.name + (active && a.status ? ' · ' + a.status : '')
-        button.title = [a.name, a.role, a.status].filter(Boolean).join(' · ')
-        button.setAttribute('aria-label', button.title)
+        name.textContent = a.name
+        const description = [a.name, a.role, a.status].filter(Boolean).join(' · ')
+        button.setAttribute('aria-label', description)
         button.classList.toggle('active', active)
         button.setAttribute('aria-pressed', String(active))
-        menu.add(new Option(button.title, a.id))
-        const priority = active ? 4 : !a.model ? 3 : a.status === 'blocked' ? 2 : 1
-        return { pin, a, priority }
+        const option = menu.options[index + 1]
+        if (option?.value !== a.id || option.textContent !== description)
+          menu.options[index + 1] = new Option(description, a.id)
+        return { pin, a, active, priority: priority(a, selected) }
       })
       .sort((a, b) => b.priority - a.priority)
+    menu.length = items.length + 1
     for (const { button } of previous.values()) button.remove()
-    for (const entry of labels) {
-      entry.w = entry.pin.button.offsetWidth
-      entry.h = entry.pin.button.offsetHeight
-    }
   }
   function layout(camera) {
     const taken = [nav.getBoundingClientRect(), menu.getBoundingClientRect()]
-    for (const { pin: { button }, a, w, h } of labels) {
-      const p = new T.Vector3(a.x, a.height, a.z).project(camera)
-      const x = (1 + p.x) * innerWidth * 0.5,
-        y = (1 - p.y) * innerHeight * 0.5
-      const box = Math.abs(p.z) <= 1 && placeLabel(x, y, w, h, innerWidth, innerHeight, taken)
+    // In the foreground a label can cover a neighbour's face. Reserve heads
+    // before placing plates, even when their own names cannot fit.
+    selectedFace = null
+    for (const entry of labels) {
+      const { a, active, pin } = entry
+      entry.w = pin.button.offsetWidth
+      entry.h = pin.button.offsetHeight
+      const point = new T.Vector3(a.x, a.model ? 1.63 : a.height, a.z)
+      const radius = a.model ? (0.3 * innerHeight) / (0.61 * camera.position.distanceTo(point)) : 0
+      point.project(camera)
+      entry.visible = Math.abs(point.z) <= 1
+      const x = (1 + point.x) * innerWidth * 0.5
+      const y = (1 - point.y) * innerHeight * 0.5
+      entry.x = x
+      entry.y = y
+      if (entry.visible && a.model) {
+        const r = active ? radius : Math.max(0, radius - 4)
+        const head = { left: x - r, right: x + r, top: y - r, bottom: y + r }
+        taken.push(head)
+        if (active) selectedFace = head
+        entry.y = Math.floor(head.top) - (active ? 8 : 6)
+      }
+    }
+    for (const { pin: { button }, a, x, y, w, h, visible } of labels) {
+      const box = visible && placeLabel(x, y, w, h, innerWidth, innerHeight, taken, !a.model)
       button.style.visibility = box ? 'visible' : 'hidden'
       if (box) button.style.transform = 'translate(' + box.left + 'px,' + box.top + 'px)'
     }
+    describe()
   }
   return { update, layout }
 }
