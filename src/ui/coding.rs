@@ -42,7 +42,7 @@ pub(super) fn request(c: &Value) -> Value {
 
 pub(super) fn requirements(ui: &mut Ui, repository: bool) {
     if !SUPPORTED && !repository {
-        ui.colored_label(RUST, LINUX_ONLY);
+        ui.colored_label(palette(ui.ctx()).danger, LINUX_ONLY);
         return;
     }
     small(
@@ -82,7 +82,7 @@ pub(super) fn editor(ui: &mut Ui, c: &mut Value, picker: &mut Option<FolderPicke
         ui,
         "Check each file at least once. Put one space on each side of =>. Match one exact line of output. A final newline is allowed. No shell.",
     );
-    ui.colored_label(RUST, PRIVACY);
+    ui.colored_label(palette(ui.ctx()).danger, PRIVACY);
 }
 
 pub(super) fn validate(f: &Value, teammates: usize) -> Result<(), String> {
@@ -197,9 +197,9 @@ pub(super) fn saved(ui: &mut Ui, b: &Value) {
 fn check_results(ui: &mut Ui, results: &[Value]) {
     for (index, r) in results.iter().enumerate() {
         let (label, color) = if r["passed"] == true {
-            ("Pass", TEAL)
+            ("Pass", palette(ui.ctx()).success)
         } else {
-            ("Fail", RUST)
+            ("Fail", palette(ui.ctx()).danger)
         };
         if r["exit"].is_number() {
             ui.colored_label(
@@ -262,7 +262,11 @@ pub(super) fn evidence(ui: &mut Ui, run: &Value) {
     }
     if !s(c, "diff").is_empty() {
         if let Some(warning) = repository::review_warning(run) {
-            ui.label(RichText::new(warning).strong().color(RUST));
+            ui.label(
+                RichText::new(warning)
+                    .strong()
+                    .color(palette(ui.ctx()).danger),
+            );
         }
         ui.collapsing("Review diff", |ui| {
             ui.monospace(s(c, "diff"));
@@ -307,7 +311,7 @@ impl App {
         }
         let c = &run["coding"];
         if !SUPPORTED && !repository(&run["brief"]) && c["canApply"] == true {
-            ui.colored_label(RUST, LINUX_ONLY);
+            ui.colored_label(palette(ui.ctx()).danger, LINUX_ONLY);
         }
         if let Some(command) = action(run, "applyCoding")
             && primary(ui, "Apply to new branch")

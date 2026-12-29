@@ -153,7 +153,7 @@ impl Desk {
     pub fn toolbar(&mut self, ui: &mut Ui, selected: &mut String) {
         if let Some(f) = &self.flight {
             if f.stopping() {
-                ui.label(RichText::new("Stopping…").color(PAPER));
+                ui.label(RichText::new("Stopping…").color(palette(ui.ctx()).ink));
             } else {
                 if danger(ui, "Stop AI") {
                     f.stop();
@@ -201,16 +201,15 @@ impl Desk {
         let id = s(a, "id");
         if self.accounts.count() == 0 && !self.drafts.contains_key(id) {
             egui::Frame::new()
-                .fill(SOFT)
+                .fill(palette(ui.ctx()).soft)
                 .inner_margin(12)
                 .corner_radius(9)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     title(ui, &format!("Work with {}", s(a, "name")));
-                    ui.label("Connect a model for individual tasks, team writing or code changes.");
-                    if self.flight.is_none() && primary(ui, "Connect AI") {
-                        self.accounts.open = true;
-                    }
+                    ui.label(
+                        "Use Connect AI above to give this resident a task, or try Simulator.",
+                    );
                     ui.horizontal_wrapped(|ui| {
                         if ui.link("Written team").clicked() {
                             self.team_open = true;
@@ -224,8 +223,8 @@ impl Desk {
                     small(ui, "No setup needed to explore the simulator.");
                 });
         } else {
-            if self.flight.is_none() && self.accounts.count() == 0 && primary(ui, "Connect AI") {
-                self.accounts.open = true;
+            if self.flight.is_none() && self.accounts.count() == 0 {
+                small(ui, "Use Connect AI above to choose a model.");
             }
             let draft = self.drafts.entry(id.into()).or_default();
             title(ui, "Direct task");
@@ -299,7 +298,7 @@ impl Desk {
                 });
             }
             if let Some(error) = &draft.error {
-                ui.colored_label(RUST, error);
+                ui.colored_label(palette(ui.ctx()).danger, error);
             }
             if !draft.output.is_empty() {
                 title(ui, "Last reply");
@@ -496,7 +495,7 @@ impl Desk {
                         _ => {
                             valid = false;
                             ui.colored_label(
-                                RUST,
+                                palette(ui.ctx()).danger,
                                 "Resident or connection changed. Cancel and review again.",
                             );
                         }

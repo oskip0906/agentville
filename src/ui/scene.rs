@@ -282,13 +282,12 @@ impl Scene {
         let rect = ui.available_rect_before_wrap().intersect(ui.clip_rect());
         self.rect = Some(rect);
         ui.allocate_rect(rect, egui::Sense::hover());
-        ui.painter().rect_filled(rect, 6., SOFT);
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "Town",
-            egui::FontId::proportional(16.),
-            MUTED,
+        let c = palette(ui.ctx());
+        ui.painter().rect_filled(rect, 8., c.surface);
+        houses(
+            ui,
+            egui::Rect::from_center_size(rect.center(), vec2(42., 42.)),
+            c,
         );
     }
 

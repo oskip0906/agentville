@@ -126,7 +126,7 @@ impl Team {
 
     fn evidence(&mut self, ui: &mut Ui) {
         if let Some(error) = &self.error {
-            ui.colored_label(RUST, error);
+            ui.colored_label(palette(ui.ctx()).danger, error);
         }
         if !self.summary.is_empty() {
             title(ui, "Reviewed task");
@@ -139,7 +139,7 @@ impl Team {
         if !self.diff.is_empty() {
             title(ui, "Proposed changes");
             egui::Frame::new()
-                .fill(PAPER)
+                .fill(palette(ui.ctx()).surface)
                 .corner_radius(8)
                 .inner_margin(12)
                 .show(ui, |ui| {
@@ -198,12 +198,12 @@ impl Team {
             ] {
                 ui.add_space(8.);
                 egui::Frame::new()
-                    .fill(PAPER)
+                    .fill(palette(ui.ctx()).surface)
                     .inner_margin(12)
                     .corner_radius(9)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new(job).color(TEAL).strong());
+                        ui.label(RichText::new(job).color(palette(ui.ctx()).accent).strong());
                         ui.label(text);
                     });
             }
@@ -220,9 +220,7 @@ impl Desk {
     fn roster(&mut self, ui: &mut Ui, p: &Value) {
         title(ui, "3   ·   Assign residents");
         if self.accounts.count() == 0 {
-            if primary(ui, "Connect AI") {
-                self.accounts.open = true;
-            }
+            small(ui, "Use Connect AI above to choose models for the team.");
             return;
         }
         let agents = rows(p, "agents");
@@ -263,7 +261,7 @@ impl Desk {
                         }
                     });
                 if ids[index].is_empty() {
-                    ui.colored_label(RUST, "Add a resident in Town.");
+                    ui.colored_label(palette(ui.ctx()).danger, "Add a resident in Town.");
                 } else {
                     self.accounts.choose(
                         ui,
@@ -298,7 +296,11 @@ impl Desk {
         egui::SidePanel::left("coding setup")
             .resizable(false)
             .exact_width((ctx.content_rect().width() * 0.38).clamp(340., 470.))
-            .frame(egui::Frame::new().fill(PAPER).inner_margin(18))
+            .frame(
+                egui::Frame::new()
+                    .fill(palette(ctx).surface)
+                    .inner_margin(18),
+            )
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.written, true, "Written team");
@@ -332,7 +334,11 @@ impl Desk {
                 });
             });
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(IVORY).inner_margin(20))
+            .frame(
+                egui::Frame::new()
+                    .fill(palette(ctx).canvas)
+                    .inner_margin(20),
+            )
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     heading(

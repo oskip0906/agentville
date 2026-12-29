@@ -62,7 +62,7 @@ impl Writing {
 
     pub fn evidence(&self, ui: &mut Ui) {
         if let Some(e) = &self.error {
-            ui.colored_label(RUST, e);
+            ui.colored_label(palette(ui.ctx()).danger, e);
         }
         if self.summary.is_empty() {
             title(ui, "From brief to final answer");
@@ -81,7 +81,7 @@ impl Writing {
         ] {
             if !text.is_empty() {
                 egui::Frame::new()
-                    .fill(PAPER)
+                    .fill(palette(ui.ctx()).surface)
                     .corner_radius(9)
                     .inner_margin(12)
                     .show(ui, |ui| {

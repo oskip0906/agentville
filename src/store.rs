@@ -13,7 +13,7 @@ pub struct Store {
     roles: PathBuf,
 }
 
-fn private_dir(path: &Path) -> Result<()> {
+pub(crate) fn private_dir(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -37,7 +37,7 @@ fn private_dir(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn safe_open(path: &Path, write: bool, create_new: bool) -> Result<fs::File> {
+pub(crate) fn safe_open(path: &Path, write: bool, create_new: bool) -> Result<fs::File> {
     let mut opts = OpenOptions::new();
     opts.read(!write).write(write);
     if write {

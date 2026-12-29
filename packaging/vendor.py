@@ -97,6 +97,8 @@ def rust_notices(targets, destination):
     texts = {}
     with destination.open("w", encoding="utf-8") as out:
         out.write(Path(__file__).with_name("NOTICES.txt").read_text(encoding="utf-8"))
+        font_license = Path(__file__).resolve().parents[1] / "assets/fonts/OFL.txt"
+        print("\n", font_license.read_text(encoding="utf-8"), sep="", file=out)
         out.write("\nRust dependencies (including build and optional packages)\n")
         for key in sorted(packages):
             package = packages[key]
