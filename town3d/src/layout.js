@@ -36,19 +36,40 @@ export function position(agent, index, counts) {
   return [x - 1 + (index % 2) * 0.55, z + 3.65 + Math.floor(index / homes.length) * 0.84]
 }
 
-export function placeLabel(x, y, w, h, width, height, taken) {
-  for (const dy of [0, -h - 8, -2 * h - 16]) {
-    const left = Math.round(x - w / 2),
-      top = Math.round(y - h + dy)
-    const rect = { left, top, right: left + w, bottom: top + h }
-    if (left < 5 || top < 5 || rect.right > width - 5 || rect.bottom > height - 5) continue
-    if (
-      taken.some(
-        (p) => left < p.right + 7 && rect.right + 7 > p.left && top < p.bottom + 7 && rect.bottom + 7 > p.top,
+export function priority(item, selected) {
+  if (item.id === selected) return 3
+  if (!item.model) return 0
+  return ['blocked', 'unknown', 'waiting'].includes(item.status) ? 2 : 1
+}
+
+export function placeLabel(x, y, w, h, width, height, taken, { landmark, selected } = {}) {
+  if (x < 0 || x > width || y < 0 || y > height) return
+  // The wide, dark landmark plates need more room than resident badges.
+  const gap = landmark ? 12 : 6
+  // Try to keep the anchor beneath the label, even in the compact forecourt.
+  const center = Math.round(x - w / 2)
+  const shift = Math.min(40, Math.round(w / 2) - 4)
+  const beside = Math.min(52, Math.round(w / 2) + 10)
+  const step = h + Math.max(8, gap)
+  // A dense pod can fill all three normal rows with protected heads.
+  // Only the selected resident may search farther above the group.
+  const rows = selected && !landmark ? 5 : 3
+  for (let row = 0; row < rows; row++) {
+    const top = Math.round(y - h - row * step)
+    if (top < 8 || top + h > height - 52) continue
+    for (const dx of [0, -shift, shift, -beside, beside]) {
+      const left = Math.max(8, Math.min(width - w - 8, center + dx))
+      const rect = { left, top, right: left + w, bottom: top + h }
+      if (rect.right > width - 8) continue
+      if (
+        taken.some(
+          (p) => left < p.right + gap && rect.right + gap > p.left &&
+            top < p.bottom + gap && rect.bottom + gap > p.top,
+        )
       )
-    )
-      continue
-    taken.push(rect)
-    return rect
+        continue
+      taken.push(rect)
+      return rect
+    }
   }
 }

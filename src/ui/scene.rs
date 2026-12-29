@@ -11,7 +11,21 @@ const HTML: &str = include_str!("../../town3d/index.html");
 const HEAD: &str = r#"<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">"#;
 const STARTUP: Duration = Duration::from_secs(15);
 
-fn snapshot(project: &Value, selected: &str, paused: bool, search: &str, filter: usize) -> Value {
+fn palette_id(id: &str) -> &str {
+    match id {
+        "harbor" | "parchment" | "iris" | "fjord" | "orchard" | "ember" => id,
+        _ => "harbor",
+    }
+}
+
+fn snapshot(
+    project: &Value,
+    selected: &str,
+    paused: bool,
+    search: &str,
+    filter: usize,
+    palette: &str,
+) -> Value {
     let run = town::active_run(project);
     let agents: Vec<_> = rows(project, "agents")
         .iter()
@@ -38,7 +52,7 @@ fn snapshot(project: &Value, selected: &str, paused: bool, search: &str, filter:
     }
     .map(|m| json!({"id":s(m,"id"),"from":s(m,"from"),"to":s(m,"to")}));
     json!({"projectId":s(project,"id"), "selected":selected, "paused":paused,
-           "agents":agents, "mail":mail})
+           "agents":agents, "mail":mail, "palette":palette_id(palette)})
 }
 
 #[derive(Debug, PartialEq)]
@@ -212,6 +226,7 @@ impl Child {
             self.bounds = bounds;
         }
         let paused = app.motion.paused || !visible;
+        let palette = crate::ui::palette(ctx).id;
         let mut events = self.events.try_iter().peekable();
         // GTK needs a pump between backend ticks. Skip projecting the roster
         // on these frames unless a click or a native control changed it.
@@ -220,6 +235,7 @@ impl Child {
             && self.visible == visible
             && self.sent["selected"] == app.selected
             && self.sent["paused"] == paused
+            && self.sent["palette"] == palette
             && self.search == app.search
             && self.filter == app.filter
             && self.source.as_ptr() == Arc::as_ptr(&app.state)
@@ -235,6 +251,7 @@ impl Child {
             paused,
             &app.search,
             app.filter,
+            palette,
         );
         for event in events {
             match event {
@@ -360,11 +377,11 @@ mod tests {
             ],
             "mail":[{"id":"new","from":"a","to":"b","text":"confidential"},{"id":"old"}]
         });
-        let scene = snapshot(&p, "a", true, "Lee", 3);
+        let scene = snapshot(&p, "a", true, "Lee", 3, "fjord");
         assert_eq!(
             scene,
             json!({
-                "projectId":"p", "selected":"a", "paused":true,
+                "projectId":"p", "selected":"a", "paused":true, "palette":"fjord",
                 "agents":[
                     {"id":"a","name":"O'Neil \"A\"","role":"Chief","status":"idle","venue":"home","visible":false},
                     {"id":"b","name":"Lee","role":"Editor","status":"waiting","venue":"home","visible":true}
@@ -391,22 +408,37 @@ mod tests {
                 "meeting":{"required":["b"]},"pod":{"tasks":[{"agent":"b","task":"internal"}]},
                 "mail":[{"id":"old"},{"id":"new","from":"a","to":"b","text":"internal"}]}
         });
-        let meeting = snapshot(&p, "meeting", false, "", 1);
+        let meeting = snapshot(&p, "meeting", false, "", 1, "harbor");
         assert_eq!(meeting["agents"][0]["venue"], "meeting");
         assert_eq!(meeting["agents"][1]["venue"], "meeting");
         assert_eq!(meeting["agents"][1]["visible"], true);
         assert_eq!(meeting["agents"][1]["status"], "running");
         assert_eq!(meeting["mail"], json!({"id":"new","from":"a","to":"b"}));
         p["workflow"]["phase"] = json!("pod");
-        let pod = snapshot(&p, "pod", false, "", 0);
+        let pod = snapshot(&p, "pod", false, "", 0, "harbor");
         assert_eq!(pod["agents"][0]["venue"], "home");
         assert_eq!(pod["agents"][1]["venue"], "pod");
         assert!(!pod.to_string().contains("internal"));
         p["workflow"]["status"] = json!("stopped");
-        let stopped = snapshot(&p, "a", false, "", 1);
+        let stopped = snapshot(&p, "a", false, "", 1, "harbor");
         assert_eq!(stopped["agents"][1]["venue"], "home");
         assert_eq!(stopped["agents"][1]["visible"], false);
         assert!(stopped["mail"].is_null());
+    }
+
+    #[test]
+    fn cosmetic_ids_are_allowlisted_and_never_accepted_as_commands() {
+        let project = json!({"id":"town", "palette":"private"});
+        let project_view = |id| snapshot(&project, "mail", true, "", 0, id);
+        let mut expected = project_view("harbor");
+        for invalid in ["", "Fjord", "private", "var(--ink)", "__proto__"] {
+            assert_eq!(project_view(invalid), expected);
+        }
+        for id in ["harbor", "parchment", "iris", "fjord", "orchard", "ember"] {
+            expected["palette"] = json!(id);
+            assert_eq!(project_view(id), expected);
+        }
+        assert_eq!(event(r#"{"type":"palette","id":"iris"}"#), None);
     }
 
     #[test]
