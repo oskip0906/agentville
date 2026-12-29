@@ -20,7 +20,7 @@ Town uses an available system WebView for 3D. The native 2D view works without i
 
 Choose a project in the top bar, then pick a view.
 
-- **Town** — Select a resident to open their panel. In 3D, use **Find in town** to reach a resident or landmark, even when its label is hidden. Drag to orbit, Shift-drag to pan or scroll to zoom. With the map focused, press **Home** to reset the camera.
+- **Town** — Select a resident to open their panel. In 3D, use **Find in town** to reach a resident or landmark, even when its label is hidden. Drag to orbit, Shift-drag to pan or scroll to zoom. Use the reset button at the lower right to restore the camera. On Linux, use **Ctrl+K** or **Operations** for keyboard navigation because the 3D map may not receive key presses.
 - **Operations** — Scan tasks, recent activity and status. Use **↑** and **↓** to select a row. The same resident stays selected when you return to Town.
 - **AI teams** — Set up a written or coding task on the left. Scroll the right pane separately to read the result and review the steps.
 
