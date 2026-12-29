@@ -107,6 +107,16 @@ fn rejects_unsafe_names_types_and_aliases() -> Result<()> {
     ] {
         assert!(files::basename(&root.join(name)).is_err(), "{name}");
     }
+    for dir in [
+        "credentials",
+        ".credentials",
+        ".ClAuDe",
+        ".gemini",
+        ".npm",
+        ".password-store",
+    ] {
+        assert!(files::basename(&root.join(dir).join("subdir").join("settings.json")).is_err());
+    }
     let dir = root.join("folder.rs");
     fs::create_dir(&dir)?;
     fs::write(dir.join("A.rs"), "other")?;
@@ -137,6 +147,17 @@ fn symmetric_content_policy_and_bounded_input() -> Result<()> {
         "a\rb",
         "\u{1b}hidden",
         "\u{2066}mask",
+        "x\u{e0073}\u{e007f}",
+        "x\u{00ad}",
+        "x\u{180e}",
+        "x\u{3164}",
+        "x\u{fff9}",
+        "x\u{034f}",
+        "x\u{e0100}",
+        "os.environ[API_TOKEN] = 'synthetic'",
+        r#"os.environ["API_TOKEN"] = "synthetic""#,
+        r#"os.environ[ 'SERVICE_API_KEY' ]=r"synthetic""#,
+        "https://hooks.slack.com/services/T000/B000/synthetic",
         "api_key = 'synthetic'",
         "password=synthetic",
         r#"const API_KEY: &str = "synthetic";"#,
@@ -151,6 +172,8 @@ fn symmetric_content_policy_and_bounded_input() -> Result<()> {
         let edit_error = workspace.propose(&edit("a.py", bad)).unwrap_err();
         assert!(!format!("{load_error:?} {edit_error:?}").contains("synthetic"));
     }
+    files::validate_text("os.environ['API_TOKEN'] = load_token()")?;
+    files::validate_text("hello 世界")?;
     fs::write(&file, [0xff, 0xfe])?;
     assert!(load(&[file]).is_err());
     let mut paths = Vec::new();

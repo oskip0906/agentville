@@ -122,7 +122,7 @@ impl Workspace {
 
 // Value coalesces duplicate keys. In this fixed schema every unquoted colon
 // must belong to one of the expected fields, even with escaped key names.
-fn member_count(json: &str) -> usize {
+pub(crate) fn member_count(json: &str) -> usize {
     let mut quoted = false;
     let mut bytes = json.bytes();
     let mut count = 0;
