@@ -62,7 +62,7 @@ impl Writing {
         self.conversation.clear();
     }
 
-    pub fn evidence(&self, ui: &mut Ui) {
+    pub fn evidence(&self, ui: &mut Ui, running: bool) {
         if let Some(e) = &self.error {
             ui.colored_label(palette(ui.ctx()).danger, e);
         }
@@ -77,7 +77,14 @@ impl Writing {
             ui.add_space(12.);
             ui.separator();
         }
-        title(ui, "How the team worked");
+        title(
+            ui,
+            if running {
+                "Work in progress"
+            } else {
+                "How the team worked"
+            },
+        );
         evidence(ui, "Reviewed brief", &self.summary);
         evidence(ui, "Chief’s assignment", &self.assignment);
         evidence(ui, "Writer’s draft", &self.draft);
@@ -124,31 +131,35 @@ impl Desk {
             }
             hint(ui, "Include up to three recent exchanges per conversation.");
             if w.history.available() {
-                ui.checkbox(
+                checkbox(
+                    ui,
                     &mut w.include_previous,
                     "Include previous written team answers",
                 );
             }
             if !options.is_empty() {
                 let none = "No resident conversation";
-                egui::ComboBox::from_id_salt("context source")
-                    .width(ui.available_width())
-                    .truncate()
-                    .selected_text(if w.conversation.is_empty() {
-                        none
-                    } else {
-                        name(p, &w.conversation)
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut w.conversation, String::new(), none);
-                        for a in options {
-                            ui.selectable_value(
-                                &mut w.conversation,
-                                s(a, "id").into(),
-                                format!("Include conversation with {}", s(a, "name")),
-                            );
-                        }
-                    });
+                let label = if w.conversation.is_empty() {
+                    none
+                } else {
+                    name(p, &w.conversation)
+                };
+                let sources =
+                    std::iter::once(("", none.to_owned())).chain(options.into_iter().map(|a| {
+                        (
+                            s(a, "id"),
+                            format!("Include conversation with {}", s(a, "name")),
+                        )
+                    }));
+                if let (_, Some(id)) = choice(
+                    ui,
+                    "context source",
+                    w.conversation.as_str(),
+                    label,
+                    sources,
+                ) {
+                    w.conversation = id.to_owned();
+                }
             }
             if w.include_previous {
                 evidence(ui, "Preview team answers", &w.history.context());

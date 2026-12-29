@@ -11,6 +11,8 @@ pub(super) struct Team {
     files: Option<Workspace>,
     pub preview: Vec<(String, String)>,
     approved: bool,
+    stale: bool,
+    pub rejected: bool,
     pub plan: String,
     pub summary: String,
     pub diff: String,
@@ -28,6 +30,8 @@ impl Team {
         self.view = Uuid::new_v4();
         self.error = None;
         self.approved = false;
+        self.stale = false;
+        self.rejected = false;
         self.plan.clear();
         self.summary.clear();
         self.diff.clear();
@@ -132,7 +136,19 @@ impl Team {
         if let Some(error) = &self.error {
             ui.colored_label(palette(ui.ctx()).danger, error);
         }
-        if let Some(path) = &self.exported {
+        if self.stale {
+            ui.label(
+                RichText::new("Export blocked · source files changed")
+                    .heading()
+                    .color(palette(ui.ctx()).danger),
+            );
+            ui.label("A source changed or is no longer available. Select the files again, preview them and run a fresh review before exporting.");
+        } else if self.rejected {
+            heading(ui, "Changes requested");
+            ui.label(
+                "Export is disabled. Read the independent review below before revising the task.",
+            );
+        } else if let Some(path) = &self.exported {
             heading(ui, "Copy saved");
             ui.add(
                 egui::Label::new(path.display().to_string())
@@ -143,7 +159,7 @@ impl Team {
             heading(ui, "Reviewer approved");
             hint(
                 ui,
-                "Review the changes below. Export still needs your approval.",
+                "Review the diff and checks, then scroll to approve and export a copy.",
             );
         } else if !self.diff.is_empty() {
             heading(ui, "Proposed changes");
@@ -162,7 +178,12 @@ impl Team {
                 .lines()
                 .filter(|line| line.starts_with("@@ "))
                 .count();
-            title(ui, &format!("Changed files  ·  {changes}"));
+            let label = if self.stale {
+                "Previous diff"
+            } else {
+                "Changed files"
+            };
+            title(ui, &format!("{label}  ·  {changes}"));
             sheet(palette(ui.ctx())).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 egui::ScrollArea::horizontal()
@@ -199,7 +220,11 @@ impl Team {
             {
                 self.export_error = None;
             }
-            ui.checkbox(&mut self.approved, "I approve these changes for export.");
+            checkbox(
+                ui,
+                &mut self.approved,
+                "I approve these changes for export.",
+            );
             let export = ui
                 .add_enabled_ui(self.approved, |ui| primary(ui, "Export to new folder"))
                 .inner;
@@ -219,7 +244,12 @@ impl Team {
             evidence(ui, "Chief’s plan", &self.plan);
         }
         if !self.preview.is_empty() {
-            let label = format!("Files to share  ·  {}", self.preview.len());
+            let source = if self.stale {
+                "Previous snapshot"
+            } else {
+                "Files to share"
+            };
+            let label = format!("{source}  ·  {}", self.preview.len());
             if self.summary.is_empty() {
                 heading(ui, &label);
                 file_preview(ui, &self.preview);
@@ -237,6 +267,15 @@ impl Team {
             self.export_error = None;
             match proposal.export(Path::new(&self.folder)) {
                 Ok(path) => self.exported = Some(path),
+                // This immutable proposal passed checks before approval. Recheck
+                // the source snapshot separately from the destination on failure.
+                Err(_) if proposal.check().is_err() => {
+                    self.stale = true;
+                    self.approved = false;
+                    self.proposal = None;
+                    self.files = None;
+                    self.view = Uuid::new_v4();
+                }
                 Err(e) => self.export_error = Some(e.to_string()),
             }
         }
@@ -314,23 +353,18 @@ impl Desk {
                             ui.label(RichText::new(*job).heading().size(15.));
                         },
                     );
-                    let response = egui::ComboBox::from_id_salt("resident")
-                        .width(ui.available_width())
-                        .truncate()
-                        .selected_text(name(p, &ids[index]))
-                        .show_ui(ui, |ui| {
-                            for a in candidates {
-                                if !ids[..index].iter().any(|id| a["id"] == *id) {
-                                    ui.selectable_value(
-                                        &mut ids[index],
-                                        s(a, "id").into(),
-                                        s(a, "name"),
-                                    );
-                                }
-                            }
-                        })
-                        .response;
-                    show_choice(response, name(p, &ids[index]));
+                    let available = candidates
+                        .filter(|a| !ids[..index].iter().any(|id| a["id"] == *id))
+                        .map(|a| (s(a, "id"), s(a, "name")));
+                    if let (_, Some(id)) = choice(
+                        ui,
+                        "resident",
+                        ids[index].as_str(),
+                        name(p, &ids[index]),
+                        available,
+                    ) {
+                        ids[index] = id.to_owned();
+                    }
                 });
                 if ids[index].is_empty() {
                     ui.colored_label(palette(ui.ctx()).danger, "Add a resident in Town.");
@@ -421,6 +455,8 @@ impl Desk {
                         };
                         ui.add(egui::Label::new(stage).wrap());
                     });
+                } else if !self.written && self.team.stale {
+                    hint(ui, "Preview the files again to start a new review.");
                 } else if primary(ui, "Review & run team") {
                     match self.prepare_team(p) {
                         Ok(request) => self.open_review(ui, request),
@@ -442,7 +478,26 @@ impl Desk {
                 } else {
                     (self.team.view, self.team.exported.is_some())
                 };
-                egui::ScrollArea::vertical()
+                let kind = if self.written {
+                    Kind::Written
+                } else {
+                    Kind::Coding
+                };
+                let active = self
+                    .flight
+                    .as_ref()
+                    .filter(|f| !f.abandoned && f.kind == kind);
+                if let Some(f) = active {
+                    let stage = if f.stopping() {
+                        "Stopping…"
+                    } else {
+                        &f.stage
+                    };
+                    heading(ui, &format!("{} · {stage}", name(p, &f.roster[f.index])));
+                    ui.separator();
+                }
+                let running = active.is_some();
+                reading_scroll(ui)
                     .id_salt((
                         "review desk",
                         self.edit_session,
@@ -458,11 +513,14 @@ impl Desk {
                         });
                         ui.push_id((self.edit_session, self.written, view), |ui| {
                             if self.written {
-                                self.writing.evidence(ui);
+                                self.writing.evidence(ui, running);
                             } else {
                                 self.team.evidence(ui);
                             }
                         });
+                        if !self.modal() && !egui::Popup::is_any_open(ctx) {
+                            page_scroll(ui, false);
+                        }
                     });
             });
     }
@@ -499,6 +557,105 @@ mod tests {
     }
 
     #[test]
+    fn stale_export_revokes_consent_and_requires_a_fresh_preview_and_review() -> Result<()> {
+        use super::super::tests::frame;
+        let dir = tempfile::tempdir()?;
+        #[cfg(unix)]
+        let root = dir.path().canonicalize()?;
+        #[cfg(windows)]
+        let root = dir.path().to_owned();
+        let path = root.join("notes.txt");
+        let mut desk = Desk::default();
+        let team = &mut desk.team;
+        team.paths = path.display().to_string();
+        std::fs::write(&path, "original")?;
+        team.select()?;
+        let proposal = team
+            .files
+            .as_ref()
+            .unwrap()
+            .propose(r#"{"files":[{"path":"notes.txt","content":"new"}]}"#)?;
+        team.diff = proposal.diff();
+        team.proposal = Some(proposal);
+        team.approved = true;
+        team.summary = "Previous task".into();
+        let view = team.view;
+        std::fs::write(&path, "changed")?;
+        team.export();
+        assert!(team.stale && !team.approved && team.proposal.is_none() && team.files.is_none());
+        assert_ne!(team.view, view);
+        for size in [egui::vec2(900., 590.), egui::vec2(1440., 920.)] {
+            let ctx = egui::Context::default();
+            theme(&ctx);
+            let labels = frame(&ctx, size, None, |ctx| desk.workbench(ctx, &Value::Null));
+            assert!(labels.contains_key("Export blocked · source files changed"));
+            assert!(labels.contains_key("Previous diff  ·  1"));
+            assert!(
+                !labels.contains_key("Reviewer approved")
+                    && !labels.contains_key("Export to new folder")
+            );
+        }
+        desk.team.select()?;
+        assert!(!desk.team.stale && !desk.team.approved && desk.team.proposal.is_none());
+        assert_eq!(desk.team.preview[0].1, "changed");
+        Ok(())
+    }
+
+    #[test]
+    fn compact_review_pages_through_the_last_file_without_sending() -> Result<()> {
+        use super::super::tests::frame;
+        let dir = tempfile::tempdir()?;
+        #[cfg(unix)]
+        let root = dir.path().canonicalize()?;
+        #[cfg(windows)]
+        let root = dir.path().to_owned();
+        let mut desk = Desk::default();
+        let paths = [root.join("a.txt"), root.join("z.txt")];
+        std::fs::write(&paths[0], "first file\n".repeat(25))?;
+        std::fs::write(&paths[1], "last file contents")?;
+        desk.team.paths = format!("{}\n{}", paths[0].display(), paths[1].display());
+        desk.team.select()?;
+        desk.review = Some(Request {
+            goal: "Review both files".into(),
+            context: String::new(),
+            files: desk.team.files.clone(),
+            residents: ["Ada", "Kit", "Rue"]
+                .into_iter()
+                .map(|name| Resident {
+                    id: name.into(),
+                    name: name.into(),
+                    instructions: "Review.".into(),
+                    model: Model {
+                        provider: crate::standalone::CHATGPT.into(),
+                        model: "fixture".into(),
+                    },
+                })
+                .collect(),
+        });
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let mut render = |key| {
+            frame(&ctx, egui::vec2(900., 590.), key, |ctx| {
+                desk.dialog(ctx, &Value::Null)
+            })
+        };
+        render(None);
+        let labels = render(None);
+        assert!(labels.contains_key("3 roles · 2 files · Scroll to review (Page Down)"));
+        assert!(!labels.contains_key("last file contents"));
+        assert!(labels.contains_key("Cancel") && labels.contains_key("Send & run team"));
+        render(Some(egui::Key::PageDown));
+        assert!(!render(None).contains_key("Task and selected context"));
+        render(Some(egui::Key::End));
+        let labels = render(None);
+        assert!(labels.contains_key("last file contents"));
+        assert!(labels.contains_key("3 roles · 2 files · End of review (Page Up)"));
+        render(Some(egui::Key::Escape));
+        assert!(desk.review.is_none() && desk.flight.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn failed_export_stays_by_the_control_and_keeps_originals() -> Result<()> {
         let dir = tempfile::tempdir()?;
         #[cfg(unix)]
@@ -532,6 +689,14 @@ mod tests {
         let gap = labels[&message].top() - labels["Export to new folder"].bottom();
         assert!((0.0..36.0).contains(&gap));
         assert_eq!(std::fs::read_to_string(&path)?, "before");
+        assert!(team.approved && !team.stale && team.proposal.is_some());
+        team.folder = root.display().to_string();
+        team.export();
+        assert!(team.export_error.is_none());
+        assert_eq!(
+            std::fs::read_to_string(team.exported.as_ref().unwrap().join("note.txt"))?,
+            "after"
+        );
         team.clear_results();
         assert!(team.export_error.is_none() && !team.approved);
         Ok(())

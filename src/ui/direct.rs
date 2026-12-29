@@ -15,12 +15,80 @@ use accounts::Accounts;
 use coding::Team;
 use written::{History, Writing};
 
-fn show_choice(response: egui::Response, value: &str) {
-    if response.has_focus() {
-        response.show_tooltip_text(value);
-    } else {
-        response.on_hover_text(value);
+fn choice<T: PartialEq, L: AsRef<str>>(
+    ui: &mut Ui,
+    id: &str,
+    current: T,
+    label: &str,
+    options: impl IntoIterator<Item = (T, L)>,
+) -> (egui::Response, Option<T>) {
+    let was_open = egui::Popup::is_any_open(ui.ctx());
+    let mut chosen = None;
+    let menu = egui::ComboBox::from_id_salt(id)
+        .width(ui.available_width())
+        .height((ui.ctx().content_rect().height() * 0.45).min(385.))
+        .truncate()
+        .selected_text(label)
+        .show_ui(ui, |ui| {
+            ui.set_width(ui.available_width().max(220.));
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            for (value, text) in options {
+                let selected = value == current;
+                let row = ui.selectable_label(selected, text.as_ref());
+                if selected && !was_open {
+                    row.request_focus();
+                }
+                if row.clicked() {
+                    chosen = Some(value);
+                    ui.close();
+                }
+            }
+        });
+    let response = menu.response;
+    if menu.inner.is_some() {
+        if chosen.is_some() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            response.request_focus();
+        }
+    } else if !egui::Popup::is_any_open(ui.ctx()) && (response.has_focus() || response.hovered()) {
+        let spacing = ui.spacing();
+        let space = response.rect.width()
+            - 2. * spacing.button_padding.x
+            - spacing.icon_width
+            - spacing.icon_spacing;
+        let text = ui.painter().layout_no_wrap(
+            label.to_owned(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            palette(ui.ctx()).ink,
+        );
+        if text.size().x > space {
+            // A response's default popup ID belongs to the combo list. Use a
+            // separate tooltip area so its cached size never constrains the menu.
+            let tooltip = if response.has_focus() {
+                egui::Tooltip::for_widget(&response)
+            } else {
+                egui::Tooltip::for_enabled(&response)
+            };
+            tooltip.show(|ui| {
+                ui.label(label);
+            });
+        }
     }
+    (response, chosen)
+}
+
+fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) {
+    // The theme's button radius makes a small checkbox look like a radio button.
+    ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        for state in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            state.corner_radius = 3.into();
+        }
+        ui.checkbox(checked, label);
+    });
 }
 
 fn hint(ui: &mut Ui, text: &str) {
@@ -79,6 +147,35 @@ pub(super) fn mode_switch(ui: &mut Ui, value: &mut bool, first: &str, second: &s
                 }
             });
         });
+}
+
+fn reading_scroll(ui: &mut Ui) -> egui::ScrollArea {
+    let style = &mut ui.spacing_mut().scroll;
+    *style = egui::style::ScrollStyle::solid();
+    style.foreground_color = true;
+    egui::ScrollArea::vertical().animated(false)
+}
+
+// Run after the nested horizontal file viewers so only the reading pane moves.
+fn page_scroll(ui: &Ui, modal: bool) {
+    let page = ui.clip_rect().height() * 0.85;
+    let distance = ui.input_mut(|i| {
+        let key = |i: &mut egui::InputState, key| i.consume_key(egui::Modifiers::NONE, key);
+        if key(i, egui::Key::PageDown) {
+            -page
+        } else if key(i, egui::Key::PageUp) {
+            page
+        } else if modal && key(i, egui::Key::Home) {
+            ui.min_rect().height()
+        } else if modal && key(i, egui::Key::End) {
+            -ui.min_rect().height()
+        } else {
+            0.
+        }
+    });
+    if distance != 0. {
+        ui.scroll_with_delta(egui::vec2(0., distance));
+    }
 }
 
 fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
@@ -342,10 +439,15 @@ impl Desk {
             });
             if self.flight.is_none() {
                 if draft.history.available() {
-                    ui.checkbox(&mut draft.include_previous, "Include recent conversation");
+                    checkbox(
+                        ui,
+                        &mut draft.include_previous,
+                        "Include recent conversation",
+                    );
                 }
                 if self.writing.history.available() {
-                    ui.checkbox(
+                    checkbox(
+                        ui,
                         &mut draft.include_team,
                         "Include recent written team results",
                     );
@@ -537,6 +639,7 @@ impl Desk {
         } else {
             match result {
                 Ok(Output::Approved(proposal)) => self.team.proposal = Some(proposal),
+                Err(_) if !self.team.review.is_empty() => self.team.rejected = true,
                 Err(e) => self.team.error = Some(format!("{} · {e}", f.stage)),
                 _ => unreachable!(),
             }
@@ -552,9 +655,9 @@ impl Desk {
     fn review_body(&self, ui: &mut Ui, p: &Value, request: &Request, sharing: &str) -> bool {
         let kind = request.kind();
         let mut valid = true;
-        egui::ScrollArea::vertical()
+        let body = reading_scroll(ui)
             .id_salt(("consent", self.review_id))
-            .max_height((ui.ctx().content_rect().height() - 320.).clamp(120., 540.))
+            .max_height((ui.ctx().content_rect().height() - 348.).clamp(120., 540.))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(sharing);
@@ -591,7 +694,31 @@ impl Desk {
                     title(ui, "Selected files");
                     coding::file_preview(ui, &self.team.preview);
                 }
+                page_scroll(ui, true);
             });
+        if body.content_size.y > body.inner_rect.height() + 1. {
+            let roles = request.residents.len();
+            let mut summary = format!("{roles} role{}", if roles == 1 { "" } else { "s" });
+            if request.files.is_some() {
+                let files = self.team.preview.len();
+                summary.push_str(&format!(
+                    " · {files} file{}",
+                    if files == 1 { "" } else { "s" }
+                ));
+            }
+            let more = body.state.offset.y + body.inner_rect.height() + 1. < body.content_size.y;
+            let cue = if more {
+                "Scroll to review (Page Down)"
+            } else {
+                "End of review (Page Up)"
+            };
+            ui.label(
+                RichText::new(format!("{summary} · {cue}"))
+                    .heading()
+                    .size(15.)
+                    .color(palette(ui.ctx()).accent),
+            );
+        }
         valid
     }
 
@@ -704,13 +831,25 @@ mod tests {
                 modifiers: Default::default(),
             })
             .collect();
+        draw_events(ctx, size, events, &mut draw)
+    }
+
+    pub(super) fn draw_events(
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+        mut draw: impl FnMut(&egui::Context),
+    ) -> HashMap<String, egui::Rect> {
         let output = ctx.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                 events,
                 ..Default::default()
             },
-            &mut draw,
+            |ctx| {
+                draw(ctx);
+                theme::focus_ring(ctx);
+            },
         );
         output
             .shapes
@@ -725,6 +864,53 @@ mod tests {
                 None
             })
             .collect()
+    }
+
+    pub(super) fn click(
+        ctx: &egui::Context,
+        pos: egui::Pos2,
+        mut draw: impl FnMut(&egui::Context),
+    ) {
+        for pressed in [true, false] {
+            draw_events(
+                ctx,
+                egui::vec2(900., 590.),
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+                &mut draw,
+            );
+        }
+    }
+
+    #[test]
+    fn clicking_steer_focuses_the_task_for_typing() {
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let size = egui::vec2(900., 590.);
+        let (mut desk, _tx) = fixture(true);
+        let mut draw = |ctx: &egui::Context| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_width(272.);
+                desk.controls(ui, &Value::Null, &json!({"id":"a"}));
+            });
+        };
+        let labels = frame(&ctx, size, None, &mut draw);
+        click(&ctx, labels["Steer"].center(), &mut draw);
+        draw_events(
+            &ctx,
+            size,
+            vec![egui::Event::Text("revised".into())],
+            &mut draw,
+        );
+        assert!(desk.flight.as_ref().unwrap().stopping());
+        assert!(desk.drafts["a"].task.contains("revised"));
     }
 
     #[test]
@@ -743,6 +929,7 @@ mod tests {
         assert!(labels.contains_key("Stop") && labels.contains_key("Steer"));
         let (mut desk, tx) = fixture(false);
         desk.written = true;
+        desk.writing.begin("Brief".into());
         desk.flight.as_mut().unwrap().kind = Kind::Written;
         tx.send(Event::Progress(Update::Stage(3))).unwrap();
         desk.poll(&ctx);
@@ -755,6 +942,33 @@ mod tests {
         let stage = &desk.flight.as_ref().unwrap().stage;
         assert!(labels.contains_key("Stop AI") && labels.contains_key(stage));
         assert!(labels[stage].right() < 332. && labels[stage].bottom() < 590.);
+        assert!(labels.contains_key(&format!("Ada · {stage}")));
+        assert!(labels.contains_key("Work in progress"));
+        assert!(!labels.contains_key("How the team worked"));
+    }
+
+    #[test]
+    fn rejected_proposal_shows_the_review_without_export_controls() {
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let (mut desk, tx) = fixture(false);
+        desk.written = false;
+        desk.team.summary = "Edit example".into();
+        desk.team.diff = "@@ example\n-old\n+new".into();
+        tx.send(Event::Progress(Update::Review("Missing case".into())))
+            .unwrap();
+        tx.send(Event::Done(Err(anyhow::anyhow!(
+            "Reviewer did not approve. Export disabled."
+        ))))
+        .unwrap();
+        desk.poll(&ctx);
+        let labels = frame(&ctx, egui::vec2(900., 590.), None, |ctx| {
+            desk.workbench(ctx, &Value::Null);
+        });
+        assert!(labels.contains_key("Changes requested"));
+        assert!(labels.contains_key("Missing case"));
+        assert!(!labels.contains_key("Export to new folder"));
+        assert!(desk.team.error.is_none());
     }
 
     #[test]

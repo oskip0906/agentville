@@ -201,6 +201,12 @@ fn apply(ctx: &egui::Context, p: Palette) {
 
 // Draw outside the control, including selected, frameless and custom-filled buttons.
 pub(super) fn focus_ring(ctx: &egui::Context) {
+    // read_response replays pointer interactions. On a click it can surrender
+    // focus that the clicked control just handed to a field or dialog.
+    if ctx.input(|i| i.pointer.any_click() || i.pointer.any_pressed()) {
+        ctx.request_repaint();
+        return;
+    }
     if let Some(id) = ctx.memory(|m| m.focused())
         && let Some(r) = ctx.read_response(id)
         && r.has_focus()
