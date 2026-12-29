@@ -5,7 +5,7 @@
 | Package | Desktop requirements and fallback |
 | --- | --- |
 | Linux x86-64 | A compatible glibc desktop, X11 or Wayland, keyboard libraries and working graphics drivers. The Debian package declares GTK and WebKit dependencies. The AppImage and portable tarball include both desktop builds. The portable launcher probes the WebKitGTK 4.1 and GTK 3 build, then uses the bundled GTK-free executable if the probe fails. The 3D child view uses X11 or XWayland. |
-| Windows x64 | Use the per-user installer or extract the entire ZIP. An installed WebView2 runtime enables 3D. The GNU build ships its loader DLL and the MSVC build links the loader. The app can render in 2D when creating the WebView fails. |
+| Windows x64 | Use the per-user installer or extract the entire ZIP. Local installers are unsigned and may be blocked by system policy. An installed WebView2 runtime enables 3D. The GNU build ships its loader DLL and the MSVC build links the loader. The app can render in 2D when creating the WebView fails. |
 | macOS Intel and Apple silicon | The DMG contains a universal app using the system WebView. Local builds use an ad hoc signature. System policy may block an unsigned or unnotarized distribution. |
 
 All builds need a graphical desktop and OpenGL support. The 3D view also needs WebGL. Set `AGENTVILLE_2D=1` before launch to skip it. No WebView installer runs. A portable package still depends on the system graphics stack and OS libraries compatible with its build host.
@@ -43,7 +43,7 @@ Local tests use synthetic responses and fixtures. They cannot establish live pro
 
 ## Optional T3 supervision
 
-**Supervised work** delegates provider access to an installed T3 Code runtime. For the CLI path, put `t3` on PATH and create an idle top-level approval-required thread named `AgentVille Ada` in a registered T3 project. Launch `agentville /path/to/project`, then use **Project settings → Connect / discover** and **Edit agent** to bind the project and select the matching instance and model. The optional MCP adapter uses an operator-supplied outside-agent grant in memory. Neither path reads the T3 database.
+**Supervised work** delegates provider access to an installed T3 Code runtime. For the CLI path, put `t3` on PATH and create an idle top-level approval-required thread named `AgentVille Ada` in a registered T3 project. Launch `agentville /path/to/project`, then use **Settings → T3 connection → Connect / discover** and **Edit agent** to bind the project and select the matching instance and model. The optional MCP adapter uses an operator-supplied outside-agent grant in memory. Neither path reads the T3 database.
 
 ### Reference surface
 
@@ -84,7 +84,7 @@ Based on the pinned [outside-agent guide](https://github.com/pingdotgg/t3code/bl
 
 ## Optional 5.x team workflows
 
-The **Team workflow** dialog keeps its own configuration and authorization. The following requirements apply only to these older workflows. The ChatGPT route here is distinct from the browser connection under **Connect AI**.
+Open **Team workflow** from the bottom bar in Town or Operations. This panel keeps its own configuration and authorization. The following requirements apply only to these older workflows. The ChatGPT route here is distinct from the browser connection under **Connect AI**.
 
 Scripted and Codex workflows use the same coordinator and accept a single structured response per turn. These modes require a saved local roster with one Chief and at least two teammates. They never dispatch through T3 or reuse a T3 session. Scripted mode supplies fixture responses locally. Each live run requires explicit confirmation of the route, model, saved brief, team and turn ceiling (1–30, default 20 for written work and 30 for coding). Both live routes share a single slot across projects. The resident’s direct provider configuration stays unchanged.
 
