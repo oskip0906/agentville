@@ -23,21 +23,21 @@ Use a Debian or Ubuntu build host. Build on the oldest glibc baseline you intend
 ```sh
 sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libxkbcommon-x11-0 libxcb-xkb1
 ./packaging/linux.sh
-./packaging/test-linux.sh dist/AgentVille-6.0.0-linux-x86_64.tar.gz
+./packaging/test-linux.sh dist/AgentVille-6.1.0-linux-x86_64.tar.gz
 ```
 
-The package includes the default and `--no-default-features` builds plus two X11 keyboard libraries and their copyright files. Set `AGENTVILLE_USR` to a compatible Debian sysroot's `usr` directory to source those libraries instead of using `/usr`. The launcher tests the 3D binary with `--version` before passing it any user arguments. Missing GTK or WebKit selects 2D. An actual task is never retried by the launcher.
+The Linux script produces a portable tarball. AppImage and Debian packages require separate packaging steps. The tarball includes the default and `--no-default-features` builds plus two X11 keyboard libraries and their copyright files. Set `AGENTVILLE_USR` to a compatible Debian sysroot's `usr` directory to source those libraries instead of using `/usr`. The launcher tests the 3D binary with `--version` before passing it any user arguments. Missing GTK or WebKit selects 2D. An actual task is never retried by the launcher.
 
 ## Windows x64
 
 Install Visual Studio C++ Build Tools and the Windows SDK for MSVC. From PowerShell run `./packaging/windows.ps1`. The script enables the static C runtime for MSVC. With an installed MinGW toolchain and Rust target, run `./packaging/windows.ps1 -Target x86_64-pc-windows-gnu`. GNU builds include the pinned x64 `WebView2Loader.dll` from the locked `webview2-com-sys` crate. MSVC links the loader statically. The ZIP contains the EXE, helper and notices. The script checks that the packaged EXE starts with `--version`.
 
-If NSIS 3 is on PATH, the same script also creates `AgentVille-6.0.0-windows-x86_64-setup.exe`. This installs under `%LOCALAPPDATA%\Programs\AgentVille` for the current user, adds a Start shortcut and registers an uninstaller without requesting elevation. Uninstall removes the named package files and leaves project data and other files alone.
+If NSIS 3 is on PATH, the same script also creates `AgentVille-6.1.0-windows-x86_64-setup.exe`. This installs under `%LOCALAPPDATA%\Programs\AgentVille` for the current user, adds a Start shortcut and registers an uninstaller without requesting elevation. Uninstall removes the named package files and leaves project data and other files alone.
 
 To compile setup separately on Linux with NSIS, put the verified, extracted ZIP contents directly in `win/` and run the following from the repository root.
 
 ```sh
-makensis "-DPAYLOAD=$PWD/win" "-DOUTPUT=$PWD/AgentVille-6.0.0-windows-x86_64-setup.exe" -DVERSION=6.0.0 packaging/windows.nsi
+makensis "-DPAYLOAD=$PWD/win" "-DOUTPUT=$PWD/AgentVille-6.1.0-windows-x86_64-setup.exe" -DVERSION=6.1.0 packaging/windows.nsi
 ```
 
 Use absolute paths. The template includes `AgentVille.exe`, `codex-app-server-x86_64-pc-windows-msvc.exe`, `THIRD-PARTY-NOTICES.txt`, the GNU loader when present and the `OpenAI-Codex` notices. A flat payload must include the full upstream LICENSE and NOTICE in the combined notices file.
@@ -55,4 +55,8 @@ Only AgentVille is combined with `lipo`. Both original helper executables stay i
 
 ## Verification scope
 
-[The CI template](../ci/test.yml) covers native tests and package builds. On Linux it also exercises the GTK-free build, launcher selection, argument forwarding and rejection of tampered inputs. Test each archive on a clean target desktop before distribution. Check 2D startup, optional 3D and offline workflows without credentials. Live provider trials require separate authorization.
+[The CI template](../ci/test.yml) covers native tests and package builds. On Linux it also exercises the GTK-free build, launcher selection, argument forwarding and rejection of tampered inputs.
+
+The local 6.1.0 Windows and macOS builds use cross-compilation on Linux. The scripts above run on their respective target systems. The Windows installer is unsigned and the macOS app is ad hoc signed without notarization. OS policy may block either package. Inspecting the files on Linux cannot verify native installation or launch.
+
+Test each archive on a clean target desktop before distribution. Check 2D startup, optional 3D and offline workflows without credentials. Live provider trials require separate authorization.
