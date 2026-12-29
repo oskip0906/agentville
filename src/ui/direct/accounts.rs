@@ -91,40 +91,46 @@ impl Accounts {
         ))
     }
 
-    pub fn choose(&self, ui: &mut Ui, choice: &mut Option<Model>) {
+    pub fn choose(&self, ui: &mut Ui, selection: &mut Option<Model>) {
         let Some(first) = self.sessions.first() else {
             return;
         };
-        let model = choice.get_or_insert_with(|| first.default_model());
+        let model = selection.get_or_insert_with(|| first.default_model());
         let current = self.session(&model.provider);
         if let Some(session) = current
             && !session.models.contains(&model.model)
         {
             *model = session.default_model();
         }
-        egui::ComboBox::from_id_salt("provider")
-            .width(ui.available_width())
-            .truncate()
-            .selected_text(current.map_or("Select another provider", |s| &s.name))
-            .show_ui(ui, |ui| {
-                for s in &self.sessions {
-                    let selected = model.provider == s.id;
-                    if ui.selectable_label(selected, &s.name).clicked() && !selected {
-                        *model = s.default_model();
-                    }
+        ui.columns(2, |columns| {
+            let ui = &mut columns[0];
+            ui.strong("Provider");
+            let provider = current.map_or("Select provider", |s| &s.name);
+            if let (_, Some(id)) = choice(
+                ui,
+                "provider",
+                model.provider.as_str(),
+                provider,
+                self.sessions.iter().map(|s| (s.id.as_str(), &s.name)),
+            ) && id != model.provider
+                && let Some(session) = self.session(id)
+            {
+                *model = session.default_model();
+            }
+            if let Some(session) = self.session(&model.provider) {
+                let ui = &mut columns[1];
+                ui.strong("Model");
+                if let (_, Some(id)) = choice(
+                    ui,
+                    "model",
+                    &model.model,
+                    &model.model,
+                    session.models.iter().map(|id| (id, id)),
+                ) {
+                    model.model = id.clone();
                 }
-            });
-        if let Some(session) = self.session(&model.provider) {
-            egui::ComboBox::from_id_salt("model")
-                .width(ui.available_width())
-                .truncate()
-                .selected_text(&model.model)
-                .show_ui(ui, |ui| {
-                    for id in &session.models {
-                        ui.selectable_value(&mut model.model, id.clone(), id);
-                    }
-                });
-        }
+            }
+        });
     }
 
     fn start(&mut self, ctx: &egui::Context, logout: bool) {
@@ -213,24 +219,33 @@ impl Accounts {
     }
 
     fn panel(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        ui.strong("Provider");
         let before = self.selected;
         ui.add_enabled_ui(self.pending.is_none(), |ui| {
-            egui::ComboBox::from_id_salt("provider")
-                .height(385.)
-                .width(ui.available_width())
-                .show_index(ui, &mut self.selected, self.catalog.len(), |i| {
-                    let row = &self.catalog[i];
-                    let suffix = if self
-                        .sessions
-                        .iter()
-                        .any(|session| session.id == s(row, "id"))
-                    {
-                        "   ·   Connected"
-                    } else {
-                        ""
-                    };
-                    format!("{}{suffix}", s(row, "name"))
-                });
+            let label = |row: &Value| {
+                let suffix = if self.session(s(row, "id")).is_some() {
+                    "   ·   Connected"
+                } else {
+                    ""
+                };
+                format!("{}{suffix}", s(row, "name"))
+            };
+            let (selector, chosen) = choice(
+                ui,
+                "provider",
+                self.selected,
+                &label(&self.catalog[self.selected]),
+                self.catalog
+                    .iter()
+                    .enumerate()
+                    .map(|(i, row)| (i, label(row))),
+            );
+            if let Some(index) = chosen {
+                self.selected = index;
+            }
+            if ui.memory(|m| m.top_modal_layer().is_none()) {
+                selector.request_focus();
+            }
         });
         let row = &self.catalog[self.selected];
         if before != self.selected {
@@ -264,12 +279,16 @@ impl Accounts {
                 }
             }
         } else if let Some(session) = self.session(id) {
-            title(
-                ui,
-                &format!("Connected  ·  {} models", session.models.len()),
-            );
-            ui.label(&session.endpoint);
-            small(
+            egui::Frame::new()
+                .fill(palette(ctx).soft)
+                .inner_margin(12)
+                .corner_radius(8)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.strong(format!("Connected  ·  {} models", session.models.len()));
+                    ui.label(&session.endpoint);
+                });
+            hint(
                 ui,
                 "Pick a model on a resident or in AI teams. Sign out to switch accounts.",
             );
@@ -279,7 +298,7 @@ impl Accounts {
         } else if id == CHATGPT {
             if account::available() {
                 ui.label("Use your ChatGPT account for text replies and coding teams.");
-                small(
+                hint(
                     ui,
                     "Sign in through your browser for this session. An interrupted or failed ChatGPT turn discards the sign-in. Reconnect before retrying.",
                 );
@@ -292,7 +311,7 @@ impl Accounts {
         } else {
             let custom = row["custom"] == true;
             if custom {
-                ui.label("OpenAI-compatible base URL");
+                ui.strong("OpenAI-compatible base URL");
                 if ui
                     .add(
                         egui::TextEdit::singleline(&mut self.endpoint)
@@ -305,14 +324,15 @@ impl Accounts {
                 {
                     self.key = String::new();
                 }
-                small(
+                hint(
                     ui,
                     "Use a trusted HTTPS endpoint or local server. Changing it clears your key.",
                 );
             } else {
+                ui.strong("Endpoint");
                 ui.label(&self.endpoint);
             }
-            ui.label(if custom {
+            ui.strong(if custom {
                 "API key · leave blank for keyless local servers"
             } else {
                 "API key"
@@ -326,7 +346,7 @@ impl Accounts {
                 .show(ui);
             edit.state.clear_undoer();
             edit.state.store(ctx, edit.response.id);
-            small(
+            hint(
                 ui,
                 "Your key stays in memory until sign-out or exit. Connect sends it to this endpoint to list models.",
             );
@@ -352,24 +372,38 @@ impl Accounts {
         }
         self.poll(ctx);
         let mut close = false;
-        let response = egui::Modal::new(egui::Id::new("accounts")).show(ctx, |ui| {
-            ui.set_width(460.);
-            ui.add_space(4.);
-            heading(ui, "Connect AI");
-            small(
-                ui,
-                "Choose a provider for your residents. You can connect more than one.",
-            );
-            egui::ScrollArea::vertical()
-                .max_height(ctx.content_rect().height() * 0.59)
-                .show(ui, |ui| {
-                    self.panel(ui, ctx);
-                });
-            ui.separator();
-            close = ui
-                .add_enabled(self.pending.is_none(), egui::Button::new("Done"))
-                .clicked();
-        });
+        let response = egui::Modal::new(egui::Id::new("accounts"))
+            .frame(dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(480.);
+                heading(
+                    ui,
+                    if self.sessions.is_empty() {
+                        "Connect AI"
+                    } else {
+                        "AI accounts"
+                    },
+                );
+                hint(ui, "Connect one or more providers for this session.");
+                ui.add_space(4.);
+                egui::ScrollArea::vertical()
+                    .id_salt("account setup")
+                    .max_height((ctx.content_rect().height() - 210.).max(120.))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        self.panel(ui, ctx);
+                    });
+                ui.separator();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        close = ui
+                            .add_enabled(self.pending.is_none(), egui::Button::new("Done"))
+                            .clicked();
+                    },
+                );
+            });
         if self.pending.is_none() && (close || response.should_close()) {
             self.key = String::new();
             self.error = None;
@@ -381,6 +415,310 @@ impl Accounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn written_answer_leads_collapsed_evidence_and_follow_up_starts_clean() {
+        let project = json!({"agents":[
+            {"id":"a","name":"Ada","chief":true},
+            {"id":"b","name":"Kit"},
+            {"id":"c","name":"Rue"}
+        ]});
+        for size in [egui::vec2(900., 590.), egui::vec2(1440., 920.)] {
+            let ctx = egui::Context::default();
+            theme(&ctx);
+            let mut desk = Desk {
+                written: true,
+                ..Default::default()
+            };
+            desk.accounts.sessions.push(Session {
+                id: "fixture".into(),
+                name: "Local account".repeat(8),
+                endpoint: String::new(),
+                models: vec!["example-model".repeat(16)],
+            });
+            desk.writing.begin("Original brief".into());
+            desk.writing.assignment = "Intermediate assignment".into();
+            desk.writing.draft = "Intermediate draft".into();
+            desk.writing.review = "Intermediate review".into();
+            desk.writing.answer = "Completed answer".into();
+            let mut draw = |ctx: &egui::Context| {
+                egui::TopBottomPanel::top("navigation")
+                    .exact_height(56.)
+                    .show(ctx, |_| {});
+                desk.workbench(ctx, &project);
+            };
+            super::super::tests::frame(&ctx, size, None, &mut draw);
+            let labels = super::super::tests::frame(&ctx, size, None, &mut draw);
+            assert!(labels.contains_key("Review & run team"));
+            assert!(labels["Chief’s final answer"].bottom() < labels["Completed answer"].top());
+            assert!(labels["Completed answer"].bottom() < labels["How the team worked"].top());
+            for label in [
+                "Reviewed brief",
+                "Chief’s assignment",
+                "Writer’s draft",
+                "Peer review",
+            ] {
+                assert!(labels.contains_key(label), "{label} missing");
+            }
+            assert!(!labels.keys().any(|text| text.starts_with("Intermediate")));
+            desk.writing.begin("Follow-up".into());
+            assert!(desk.writing.answer.is_empty() && desk.writing.draft.is_empty());
+        }
+    }
+
+    fn sample_session() -> Session {
+        Session {
+            id: "fixture".into(),
+            name: "A long local provider name".into(),
+            endpoint: "Offline".into(),
+            models: (1..=4).map(|n| format!("Local model number {n}")).collect(),
+        }
+    }
+
+    #[test]
+    fn focused_provider_and_model_open_full_lists_by_keyboard() {
+        use egui::Key;
+        for tabs in [1, 2] {
+            let ctx = egui::Context::default();
+            theme(&ctx);
+            let mut accounts = Accounts::default();
+            accounts.sessions.push(sample_session());
+            let mut model = None;
+            let mut render = |key| {
+                super::super::tests::frame(&ctx, egui::vec2(900., 590.), key, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.set_width(272.);
+                        accounts.choose(ui, &mut model);
+                    });
+                })
+            };
+            render(None);
+            for _ in 0..tabs {
+                render(Some(Key::Tab));
+                render(None);
+            }
+            render(Some(Key::Enter));
+            let labels = render(None);
+            assert!(egui::Popup::is_any_open(&ctx));
+            if tabs == 2 {
+                assert!(labels.contains_key("Local model number 4"));
+                render(Some(Key::Tab));
+                render(None);
+                render(Some(Key::Enter));
+                assert_eq!(model.unwrap().model, "Local model number 2");
+            } else {
+                render(Some(Key::Escape));
+            }
+            assert!(!egui::Popup::is_any_open(&ctx));
+        }
+    }
+
+    #[test]
+    fn long_choices_keep_focus_visible_and_never_activate_the_background() {
+        use super::super::tests::{draw_events, frame};
+        use egui::{Key, Modifiers};
+        let size = egui::vec2(900., 590.);
+        for provider in [true, false] {
+            let ctx = egui::Context::default();
+            theme(&ctx);
+            let mut accounts = Accounts::default();
+            let mut model = None;
+            let label = |n| format!("Offline choice {n:02}");
+            if provider {
+                accounts.open = true;
+                accounts.catalog = (1..=40)
+                    .map(|n| json!({"name":label(n),"id":n.to_string(),"custom":true}))
+                    .collect();
+            } else {
+                accounts.sessions.push(Session {
+                    models: (1..=40).map(label).collect(),
+                    ..sample_session()
+                });
+            }
+            let mut draw = |ctx: &egui::Context| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_width(272.);
+                    if !provider {
+                        accounts.choose(ui, &mut model);
+                    }
+                    assert!(!ui.button("Simulator").clicked());
+                });
+                if provider {
+                    accounts.dialog(ctx);
+                }
+            };
+            let mut render = |keys: &[(Key, Modifiers)]| {
+                let events = keys
+                    .iter()
+                    .map(|&(key, modifiers)| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    })
+                    .collect();
+                draw_events(&ctx, size, events, &mut draw);
+                // Allow the scroll target and the cached response rect to settle.
+                for _ in 0..2 {
+                    frame(&ctx, size, None, &mut draw);
+                }
+                frame(&ctx, size, None, &mut draw)
+            };
+            let key = |key| (key, Modifiers::NONE);
+            render(&[]);
+            if !provider {
+                render(&[key(Key::Tab)]);
+                render(&[key(Key::Tab)]);
+            }
+            let opener = ctx.memory(|m| m.focused()).unwrap();
+            let visible = |labels: &HashMap<String, egui::Rect>, n| {
+                assert!(egui::Popup::is_any_open(&ctx));
+                let id = ctx.memory(|m| m.focused()).expect("menu focus");
+                let row = ctx.read_response(id).unwrap();
+                assert_ne!(id, opener);
+                let text = label(n);
+                assert!(
+                    labels
+                        .get(&text)
+                        .is_some_and(|r| row.interact_rect.contains_rect(*r)),
+                    "focus missing or clipped at {text} (provider={provider})"
+                );
+            };
+            visible(&render(&[key(Key::Enter)]), 1);
+            for n in 2..=13 {
+                visible(&render(&[key(Key::ArrowDown)]), n);
+            }
+            visible(&render(&[key(Key::Tab)]), 14);
+            visible(&render(&[key(Key::Tab)]), 15);
+            render(&[key(Key::Enter)]);
+            assert!(!egui::Popup::is_any_open(&ctx));
+            assert_eq!(ctx.memory(|m| m.focused()), Some(opener));
+            visible(&render(&[key(Key::Enter)]), 15);
+            visible(&render(&[(Key::Tab, Modifiers::SHIFT); 15]), 40);
+            visible(&render(&[key(Key::Tab)]), 1);
+            visible(&render(&[key(Key::ArrowUp)]), 40);
+            render(&[key(Key::Escape)]);
+            assert!(!egui::Popup::is_any_open(&ctx));
+            assert_eq!(ctx.memory(|m| m.focused()), Some(opener));
+            visible(&render(&[key(Key::Enter)]), 15);
+            render(&[key(Key::Tab), key(Key::Tab), key(Key::Enter)]);
+            assert!(!egui::Popup::is_any_open(&ctx));
+            if provider {
+                assert!(accounts.open);
+                assert_eq!(accounts.selected, 16);
+            } else {
+                assert_eq!(model.unwrap().model, label(17));
+            }
+        }
+    }
+
+    #[test]
+    fn keyboard_can_open_and_cancel_team_resident_and_context_lists() {
+        use super::super::tests::{click, frame};
+        use egui::Key;
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let size = egui::vec2(900., 590.);
+        let project = json!({"agents":[
+            {"id":"a","name":"Ada","chief":true},
+            {"id":"b","name":"Kit"},
+            {"id":"c","name":"Rue"}
+        ]});
+        let mut desk = Desk {
+            written: true,
+            ..Default::default()
+        };
+        desk.accounts.sessions.push(sample_session());
+        desk.drafts
+            .entry("a".into())
+            .or_default()
+            .history
+            .record("brief", "result");
+        let mut draw = |ctx: &egui::Context| desk.workbench(ctx, &project);
+        let labels = frame(&ctx, size, None, &mut draw);
+        click(&ctx, labels["2   Optional context (0)"].center(), &mut draw);
+        for _ in 0..12 {
+            frame(&ctx, size, None, &mut draw);
+        }
+        for label in ["No resident conversation", "Ada"] {
+            let mut focused = false;
+            for _ in 0..12 {
+                frame(&ctx, size, Some(Key::Tab), &mut draw);
+                let labels = frame(&ctx, size, None, &mut draw);
+                if let Some(r) = ctx
+                    .memory(|m| m.focused())
+                    .and_then(|id| ctx.read_response(id))
+                    && r.rect.height() < 50.
+                    && r.rect.contains(labels[label].center())
+                {
+                    focused = true;
+                    break;
+                }
+            }
+            assert!(focused, "missing focus on {label}");
+            frame(&ctx, size, Some(Key::Enter), &mut draw);
+            frame(&ctx, size, None, &mut draw);
+            assert!(egui::Popup::is_any_open(&ctx), "{label}");
+            frame(&ctx, size, Some(Key::Escape), &mut draw);
+            assert!(!egui::Popup::is_any_open(&ctx));
+        }
+        assert!(desk.written_context().is_empty());
+    }
+
+    #[test]
+    fn mouse_setup_focuses_provider_and_connected_footer_shrinks() {
+        use super::super::tests::{click, frame};
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let size = egui::vec2(900., 590.);
+        let mut desk = Desk::default();
+        desk.accounts.catalog = vec![json!({"id":"fixture","name":"Fixture","custom":true})];
+        let mut draw = |ctx: &egui::Context| {
+            egui::CentralPanel::default().show(ctx, |ui| desk.toolbar(ui, &mut String::new()));
+            desk.dialog(ctx, &Value::Null);
+        };
+        let labels = frame(&ctx, size, None, &mut draw);
+        click(&ctx, labels["Connect AI"].center(), &mut draw);
+        frame(&ctx, size, None, &mut draw);
+        assert!(ctx.memory(|m| m.focused()).is_some());
+        desk.accounts.sessions.push(sample_session());
+        let mut draw = |ctx: &egui::Context| desk.dialog(ctx, &Value::Null);
+        frame(&ctx, size, None, &mut draw);
+        let labels = frame(&ctx, size, None, &mut draw);
+        assert!(labels["Done"].top() - labels["Sign out"].bottom() < 64.);
+    }
+
+    #[test]
+    fn keyboard_setup_returns_to_toolbar_without_connecting() {
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let mut desk = Desk::default();
+        desk.accounts.catalog = vec![json!({"id":"custom","name":"Fixture","custom":true})];
+        let mut render = |key| {
+            super::super::tests::frame(&ctx, egui::vec2(900., 590.), key, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| desk.toolbar(ui, &mut String::new()));
+                desk.dialog(ctx, &Value::Null);
+            })
+        };
+        render(None);
+        render(Some(egui::Key::Tab));
+        let opener = ctx.memory(|m| m.focused()).expect("toolbar receives focus");
+        render(Some(egui::Key::Enter));
+        let labels = render(None);
+        assert!(labels.contains_key("Provider") && labels.contains_key("Done"));
+        assert_ne!(ctx.memory(|m| m.focused()), Some(opener));
+        render(Some(egui::Key::Enter));
+        assert!(egui::Popup::is_any_open(&ctx));
+        render(Some(egui::Key::Escape));
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert!(render(None).contains_key("Done"));
+        render(Some(egui::Key::Tab));
+        render(Some(egui::Key::Escape));
+        render(None);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(opener));
+        assert!(!desk.accounts.open && desk.accounts.pending.is_none());
+    }
 
     #[test]
     fn synthetic_browser_link_waits_for_a_click_and_cancel_hides_it() {
