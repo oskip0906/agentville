@@ -1,5 +1,6 @@
 mod coding;
 pub(crate) mod collaboration;
+mod direct;
 mod inspector;
 #[cfg(all(
     feature = "town3d",
@@ -180,6 +181,7 @@ struct Confirmation {
 
 pub struct App {
     backend: Backend,
+    direct: direct::Desk,
     state: Arc<Value>,
     selected: String,
     operations: bool,
@@ -205,6 +207,7 @@ impl App {
     fn with_backend(backend: Backend) -> Self {
         Self {
             backend,
+            direct: direct::Desk::default(),
             state: Arc::new(Value::Null),
             selected: String::new(),
             operations: false,
@@ -273,6 +276,7 @@ impl App {
             if let Some(v) = update.state {
                 let p = &v["project"];
                 if p["id"] != self.state["project"]["id"] {
+                    self.direct.reset_project();
                     self.picker = None;
                     self.search.clear();
                     self.filter = 0;
@@ -342,13 +346,18 @@ impl App {
                                     .selectable_label(p["id"] == row["id"], s(row, "name"))
                                     .clicked()
                                 {
+                                    if p["id"] != row["id"] {
+                                        self.direct.stop();
+                                    }
                                     self.send(json!({"type":"switch","project":row["id"]}), "");
                                 }
                             }
                         });
                     ui.add_space(8.);
-                    for (operations, label) in [(false, "Town"), (true, "Operations")] {
-                        let active = self.operations == operations;
+                    for (operations,team,label) in [
+                        (false,false,"Town"), (true,false,"Operations"), (false,true,"AI teams")
+                    ] {
+                        let active = self.direct.team_open == team && (team || self.operations == operations);
                         let button = egui::Button::new(RichText::new(label).strong().color(PAPER))
                             .fill(if active { TEAL } else { SLATE })
                             .stroke(Stroke::new(
@@ -369,39 +378,43 @@ impl App {
                         }
                         if response.clicked() {
                             self.operations = operations;
+                            self.direct.team_open = team;
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if danger(ui, "Stop project") {
                             let body = format!(
-                                "Clear all queues and stop work in {}? MCP requests interruption. \
+                                "Stop AI tasks, clear queues and stop work in {}? MCP requests interruption. \
                              Stop CLI turns directly in T3 and verify their effects.",
                                 s(p, "name")
                             );
                             self.confirm(json!({"type":"stopAll"}), "", "Stop project", body);
                         }
-                        let motion = if self.motion.paused {
-                            "Resume motion"
-                        } else {
-                            "Pause motion"
-                        };
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new(motion).color(PAPER))
-                                    .fill(Color32::from_rgb(52, 72, 83))
-                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(100, 120, 130))),
-                            )
-                            .clicked()
-                        {
-                            self.motion.paused = !self.motion.paused;
+                        self.direct.toolbar(ui, &mut self.selected);
+                        if !self.direct.team_open && ui.available_width() > 80. {
+                            let motion = if ui.available_width() < 125. {
+                                if self.motion.paused { "Resume" } else { "Pause" }
+                            } else if self.motion.paused {
+                                "Resume motion"
+                            } else {
+                                "Pause motion"
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(motion).color(PAPER))
+                                        .fill(Color32::from_rgb(52, 72, 83))
+                                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(100, 120, 130))),
+                                )
+                                .clicked()
+                            {
+                                self.motion.paused = !self.motion.paused;
+                            }
                         }
-                        if ui.available_width() > 105. {
+                        if ui.available_width() > 105. && (self.discovering || state["connection"]["online"] == true) {
                             let status = if self.discovering {
                                 "Checking T3…"
-                            } else if state["connection"]["online"] == true {
-                                "T3 discovered"
                             } else {
-                                "T3 offline"
+                                "T3 discovered"
                             };
                             ui.label(
                                 RichText::new(status)
@@ -423,6 +436,9 @@ impl App {
                     });
                 });
             });
+        if self.direct.team_open {
+            return;
+        }
         egui::TopBottomPanel::top("brief")
             .frame(
                 egui::Frame::new()
@@ -531,7 +547,12 @@ impl App {
                         self.selected = "events".into();
                     }
                     ui.separator();
-                    if let Some((text, at, error)) = &self.notice
+                    if let Some(activity) = self.direct.activity(p) {
+                        ui.add(
+                            egui::Label::new(RichText::new(activity).color(TEAL).strong())
+                                .truncate(),
+                        );
+                    } else if let Some((text, at, error)) = &self.notice
                         && (*error || at.elapsed() < Duration::from_secs(3))
                     {
                         let close = ui.small_button("×").clicked();
@@ -590,7 +611,7 @@ impl App {
         }
         town::show(
             ui,
-            p,
+            &self.direct.town(p),
             &mut self.selected,
             self.operations,
             &mut self.motion,
@@ -659,6 +680,9 @@ impl App {
                         &d.command["reviewId"]
                     ));
             }
+            if d.command["type"] == "stopAll" {
+                self.direct.stop();
+            }
             d.command["confirmed"] = json!(true);
             self.send(d.command, &d.key);
         } else if cancel || response.should_close() {
@@ -667,6 +691,7 @@ impl App {
     }
     fn draw(&mut self, ctx: &egui::Context) {
         self.receive();
+        self.direct.poll(ctx);
         let state = self.state.clone();
         let p = &state["project"];
         if p.is_null() {
@@ -682,6 +707,12 @@ impl App {
             return;
         }
         self.header(ctx, p);
+        if self.direct.team_open {
+            self.direct.workbench(ctx, p);
+            self.direct.dialog(ctx, p);
+            self.modal(ctx);
+            return;
+        }
         self.footer(ctx, p);
         egui::SidePanel::right("inspector")
             .default_width(344.)
@@ -710,6 +741,7 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(10, 10)),
             )
             .show(ctx, |ui| self.workspace(ui, p));
+        self.direct.dialog(ctx, p);
         self.modal(ctx);
     }
 }

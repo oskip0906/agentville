@@ -6,10 +6,10 @@ mod companion;
 mod desktop_cli;
 mod engine;
 pub mod memory;
-#[allow(dead_code)]
 pub(crate) mod portable;
 pub mod runtime;
 mod sandbox;
+mod standalone;
 mod store;
 mod team;
 #[cfg(test)]
@@ -252,6 +252,7 @@ fn main() -> Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1260., 830.])
             .with_min_inner_size([900., 590.])
+            .with_drag_and_drop(true)
             .with_icon(ui::icon()),
         #[cfg(all(target_os = "linux", feature = "town3d"))]
         event_loop_builder: Some(Box::new(|builder| {

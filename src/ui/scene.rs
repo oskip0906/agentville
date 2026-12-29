@@ -230,7 +230,7 @@ impl Child {
         self.search.clone_from(&app.search);
         self.filter = app.filter;
         let mut state = snapshot(
-            &app.state["project"],
+            &app.direct.town(&app.state["project"]),
             &app.selected,
             paused,
             &app.search,
@@ -300,6 +300,7 @@ impl Scene {
                 r.is_positive()
                     && !app.operations
                     && app.confirmation.is_none()
+                    && !app.direct.modal()
                     && !egui::Popup::is_any_open(ctx)
                     && !ctx.memory(|memory| {
                         memory.areas().visible_layer_ids().iter().any(|layer| {

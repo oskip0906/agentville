@@ -47,6 +47,12 @@ fn local(path: &Path) -> Result<()> {
                         | ".config"
                         | ".codex"
                         | ".t3"
+                        | "credentials"
+                        | ".credentials"
+                        | ".claude"
+                        | ".gemini"
+                        | ".npm"
+                        | ".password-store"
                         | "secrets"
                 ),
                 SENSITIVE
@@ -120,21 +126,36 @@ pub(super) fn basename(path: &Path) -> Result<&str> {
 
 pub(super) fn validate_text(text: &str) -> Result<()> {
     ensure!(text.len() <= MAX_FILE, "Each file must fit in 64 KiB.");
+    // Include invisible tags, variation selectors, format characters and
+    // Hangul fillers, even when a font would show no visible glyph.
+    static HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}]").unwrap()
+    });
     ensure!(
-        !text.chars().any(|c| {
-            (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-                || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-                    | '\u{2060}'..='\u{206f}' | '\u{feff}')
-        }) && !text
-            .split_inclusive('\n')
-            .any(|line| line.trim_end_matches("\r\n").contains('\r')),
+        !HIDDEN.is_match(text)
+            && !text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            && !text
+                .split_inclusive('\n')
+                .any(|line| line.trim_end_matches("\r\n").contains('\r')),
         "Only UTF-8 source text without hidden controls is supported."
     );
     // Also catch literal assignments after a type annotation in source code.
     static TYPED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key)\s*:\s*[&\w.<>\[\] ]{1,64}=\s*["'\x60][^"'\x60\r\n]+"#).unwrap()
     });
-    ensure!(!secret(text) && !TYPED.is_match(text), SENSITIVE);
+    static EXTRA: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?ix)
+            \bos\s*\.\s*environ\s*\[\s*["']?[\w-]*(?:token|secret|passw(?:or)?d|api[_-]?key|private[_-]?key)[\w-]*["']?\s*\]
+                \s*=\s*[rubf]{0,2}["'][^"'\r\n]+
+            |\bhooks\.slack(?:-gov)?\.com/(?:services|workflows)/[^\s"']+
+        "#).unwrap()
+    });
+    ensure!(
+        !secret(text) && !TYPED.is_match(text) && !EXTRA.is_match(text),
+        SENSITIVE
+    );
     Ok(())
 }
 

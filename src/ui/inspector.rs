@@ -113,7 +113,6 @@ impl App {
     }
     fn resident(&mut self, ui: &mut Ui, p: &Value, a: &Value, conn: &Value) {
         let sim = a["provider"] == "sim";
-        let mcp = a["transport"] == "mcp";
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(egui::vec2(46., 46.), egui::Sense::hover());
             let center = r.center();
@@ -162,11 +161,73 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.strong(s(a, "role"));
             ui.label(
-                RichText::new(format!(" ·  {}", s(a, "status").to_uppercase()))
-                    .size(12.)
-                    .color(if attention(a) { RUST } else { TEAL }),
+                RichText::new(format!(
+                    " ·  {}",
+                    self.direct
+                        .status(s(a, "id"))
+                        .unwrap_or(s(a, "status"))
+                        .to_uppercase()
+                ))
+                .size(12.)
+                .color(if attention(a) { RUST } else { TEAL }),
             );
         });
+        if let Some(err) = a["roleError"].as_str() {
+            ui.colored_label(RUST, err);
+        }
+        let running = self.direct.status(s(a, "id")).is_some();
+        if !running && a["phase"] != "workflow" && !busy(a) {
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.direct.legacy, false, "Direct AI");
+                ui.selectable_value(
+                    &mut self.direct.legacy,
+                    true,
+                    if sim { "Simulator" } else { "T3" },
+                );
+            });
+        }
+        if (running || !self.direct.legacy) && !busy(a) && a["phase"] != "workflow" {
+            self.direct.controls(ui, p, a);
+            ui.separator();
+        } else {
+            self.dispatch_panel(ui, p, a);
+            if a["phase"] == "workflow" {
+                return;
+            }
+        }
+        let unread = rows(p, "mail")
+            .iter()
+            .filter(|m| m["to"] == a["id"] && m["read"] == false)
+            .count();
+        if ui
+            .link(format!("Mailroom  ·  {unread} unread for {}", s(a, "name")))
+            .clicked()
+        {
+            self.selected = "mail".into();
+            return;
+        }
+        egui::CollapsingHeader::new("Edit agent").show(ui, |ui| {
+            small(ui, format!("roles/{}", s(a, "roleFile")));
+            if !s(a, "threadId").is_empty() {
+                small(ui, format!("Thread  ·  {}", s(a, "threadId")));
+            }
+            self.editor(ui, a, conn);
+            if a["chief"] != true && danger(ui, "Remove resident") {
+                self.confirm(
+                    json!({"type":"removeAgent","agent":a["id"]}),
+                    "",
+                    "Remove resident",
+                    format!(
+                        "Remove {} from the team? Existing records will remain.",
+                        s(a, "name")
+                    ),
+                );
+            }
+        });
+    }
+    fn dispatch_panel(&mut self, ui: &mut Ui, p: &Value, a: &Value) {
+        let sim = a["provider"] == "sim";
+        let mcp = a["transport"] == "mcp";
         small(
             ui,
             if sim {
@@ -175,9 +236,6 @@ impl App {
                 format!("{}  /  {}", s(a, "provider"), s(a, "model"))
             },
         );
-        if let Some(err) = a["roleError"].as_str() {
-            ui.colored_label(RUST, err);
-        }
         if !s(a, "task").is_empty() {
             ui.separator();
             small(ui, "LATEST TASK");
@@ -263,35 +321,6 @@ impl App {
             }
         }
         ui.separator();
-        let unread = rows(p, "mail")
-            .iter()
-            .filter(|m| m["to"] == a["id"] && m["read"] == false)
-            .count();
-        if ui
-            .link(format!("Mailroom  ·  {unread} unread for {}", s(a, "name")))
-            .clicked()
-        {
-            self.selected = "mail".into();
-            return;
-        }
-        egui::CollapsingHeader::new("Edit agent").show(ui, |ui| {
-            small(ui, format!("roles/{}", s(a, "roleFile")));
-            if !s(a, "threadId").is_empty() {
-                small(ui, format!("Thread  ·  {}", s(a, "threadId")));
-            }
-            self.editor(ui, a, conn);
-            if a["chief"] != true && danger(ui, "Remove resident") {
-                self.confirm(
-                    json!({"type":"removeAgent","agent":a["id"]}),
-                    "",
-                    "Remove resident",
-                    format!(
-                        "Remove {} from the team? Existing records will remain.",
-                        s(a, "name")
-                    ),
-                );
-            }
-        });
     }
     pub(super) fn dispatch(&mut self, p: &Value, a: &Value, kind: &str, text: &str, key: &str) {
         let cmd = json!({"type":kind,"agent":a["id"],"text":text,"contextId":a["contextId"],"runId":a["runId"]});
@@ -336,7 +365,7 @@ impl App {
             {
                 providers.push((s(provider, "id").into(), s(provider, "id").into()));
             }
-            ui.label("Provider instance");
+            ui.label("Simulator or optional T3 provider");
             let before = f["provider"].clone();
             choice(ui, f, "provider", &providers);
             if f["provider"] != "sim" {
