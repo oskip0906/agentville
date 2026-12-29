@@ -15,6 +15,37 @@ use accounts::Accounts;
 use coding::Team;
 use written::{History, Writing};
 
+// egui schedules window-wide focus changes before drawing the popup. Keep
+// navigation in list order, including rows outside the visible scroll area.
+fn choice_keys(ui: &Ui) -> (isize, bool) {
+    use egui::Key;
+    ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    ui.input_mut(|input| {
+        let mut step = 0;
+        let mut activate = false;
+        input.events.retain(|event| {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            match key {
+                Key::Tab if modifiers.shift => step -= 1,
+                Key::Tab | Key::ArrowDown | Key::ArrowRight => step += 1,
+                Key::ArrowUp | Key::ArrowLeft => step -= 1,
+                Key::Enter | Key::Space => activate = true,
+                _ => return true,
+            }
+            false
+        });
+        (step, activate)
+    })
+}
+
 fn choice<T: PartialEq, L: AsRef<str>>(
     ui: &mut Ui,
     id: &str,
@@ -22,7 +53,7 @@ fn choice<T: PartialEq, L: AsRef<str>>(
     label: &str,
     options: impl IntoIterator<Item = (T, L)>,
 ) -> (egui::Response, Option<T>) {
-    let was_open = egui::Popup::is_any_open(ui.ctx());
+    let was_open = egui::ComboBox::is_open(ui.ctx(), ui.make_persistent_id(egui::Id::new(id)));
     let mut chosen = None;
     let menu = egui::ComboBox::from_id_salt(id)
         .width(ui.available_width())
@@ -32,16 +63,42 @@ fn choice<T: PartialEq, L: AsRef<str>>(
         .show_ui(ui, |ui| {
             ui.set_width(ui.available_width().max(220.));
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            for (value, text) in options {
-                let selected = value == current;
-                let row = ui.selectable_label(selected, text.as_ref());
-                if selected && !was_open {
-                    row.request_focus();
-                }
-                if row.clicked() {
-                    chosen = Some(value);
-                    ui.close();
-                }
+            // The keystroke that opened the menu must not select an option.
+            let (step, activate) = if was_open {
+                choice_keys(ui)
+            } else {
+                (0, false)
+            };
+            let mut rows: Vec<_> = options
+                .into_iter()
+                .map(|(value, text)| {
+                    let row = ui.selectable_label(value == current, text.as_ref());
+                    (value, row)
+                })
+                .collect();
+            if rows.is_empty() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                ui.close();
+                return;
+            }
+            let focused = rows.iter().position(|(_, row)| row.has_focus());
+            let start = focused
+                .or_else(|| rows.iter().position(|(value, _)| *value == current))
+                .unwrap_or(0);
+            let index = (start as isize + step).rem_euclid(rows.len() as isize) as usize;
+            let row = &rows[index].1;
+            if focused != Some(index) {
+                row.request_focus();
+            }
+            if !was_open || step != 0 {
+                row.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+            }
+            if let Some(i) = rows
+                .iter()
+                .position(|(_, r)| r.clicked())
+                .or(activate.then_some(index))
+            {
+                chosen = Some(rows.swap_remove(i).0);
+                ui.close();
             }
         });
     let response = menu.response;

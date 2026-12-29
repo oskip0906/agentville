@@ -514,6 +514,106 @@ mod tests {
     }
 
     #[test]
+    fn long_choices_keep_focus_visible_and_never_activate_the_background() {
+        use super::super::tests::{draw_events, frame};
+        use egui::{Key, Modifiers};
+        let size = egui::vec2(900., 590.);
+        for provider in [true, false] {
+            let ctx = egui::Context::default();
+            theme(&ctx);
+            let mut accounts = Accounts::default();
+            let mut model = None;
+            let label = |n| format!("Offline choice {n:02}");
+            if provider {
+                accounts.open = true;
+                accounts.catalog = (1..=40)
+                    .map(|n| json!({"name":label(n),"id":n.to_string(),"custom":true}))
+                    .collect();
+            } else {
+                accounts.sessions.push(Session {
+                    models: (1..=40).map(label).collect(),
+                    ..sample_session()
+                });
+            }
+            let mut draw = |ctx: &egui::Context| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_width(272.);
+                    if !provider {
+                        accounts.choose(ui, &mut model);
+                    }
+                    assert!(!ui.button("Simulator").clicked());
+                });
+                if provider {
+                    accounts.dialog(ctx);
+                }
+            };
+            let mut render = |keys: &[(Key, Modifiers)]| {
+                let events = keys
+                    .iter()
+                    .map(|&(key, modifiers)| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    })
+                    .collect();
+                draw_events(&ctx, size, events, &mut draw);
+                // Allow the scroll target and the cached response rect to settle.
+                for _ in 0..2 {
+                    frame(&ctx, size, None, &mut draw);
+                }
+                frame(&ctx, size, None, &mut draw)
+            };
+            let key = |key| (key, Modifiers::NONE);
+            render(&[]);
+            if !provider {
+                render(&[key(Key::Tab)]);
+                render(&[key(Key::Tab)]);
+            }
+            let opener = ctx.memory(|m| m.focused()).unwrap();
+            let visible = |labels: &HashMap<String, egui::Rect>, n| {
+                assert!(egui::Popup::is_any_open(&ctx));
+                let id = ctx.memory(|m| m.focused()).expect("menu focus");
+                let row = ctx.read_response(id).unwrap();
+                assert_ne!(id, opener);
+                let text = label(n);
+                assert!(
+                    labels
+                        .get(&text)
+                        .is_some_and(|r| row.interact_rect.contains_rect(*r)),
+                    "focus missing or clipped at {text} (provider={provider})"
+                );
+            };
+            visible(&render(&[key(Key::Enter)]), 1);
+            for n in 2..=13 {
+                visible(&render(&[key(Key::ArrowDown)]), n);
+            }
+            visible(&render(&[key(Key::Tab)]), 14);
+            visible(&render(&[key(Key::Tab)]), 15);
+            render(&[key(Key::Enter)]);
+            assert!(!egui::Popup::is_any_open(&ctx));
+            assert_eq!(ctx.memory(|m| m.focused()), Some(opener));
+            visible(&render(&[key(Key::Enter)]), 15);
+            visible(&render(&[(Key::Tab, Modifiers::SHIFT); 15]), 40);
+            visible(&render(&[key(Key::Tab)]), 1);
+            visible(&render(&[key(Key::ArrowUp)]), 40);
+            render(&[key(Key::Escape)]);
+            assert!(!egui::Popup::is_any_open(&ctx));
+            assert_eq!(ctx.memory(|m| m.focused()), Some(opener));
+            visible(&render(&[key(Key::Enter)]), 15);
+            render(&[key(Key::Tab), key(Key::Tab), key(Key::Enter)]);
+            assert!(!egui::Popup::is_any_open(&ctx));
+            if provider {
+                assert!(accounts.open);
+                assert_eq!(accounts.selected, 16);
+            } else {
+                assert_eq!(model.unwrap().model, label(17));
+            }
+        }
+    }
+
+    #[test]
     fn keyboard_can_open_and_cancel_team_resident_and_context_lists() {
         use super::super::tests::{click, frame};
         use egui::Key;
