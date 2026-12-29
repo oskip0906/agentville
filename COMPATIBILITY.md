@@ -1,12 +1,52 @@
 # Runtime compatibility
 
-For supervised work, AgentVille delegates sign-in, discovery, model selection, approvals and provider execution to the installed T3 Code runtime. It neither embeds upstream source nor implements provider sign-in. The default CLI manages its own transient authorization. The optional MCP adapter uses an existing operator-supplied outside-agent grant in process memory. Neither path reads the T3 database or handles provider credentials.
+## Desktop packages
 
-## Reference surface
+| Package | Desktop requirements and fallback |
+| --- | --- |
+| Linux x86-64 | A compatible glibc desktop, X11 or Wayland, keyboard libraries and working graphics drivers. The portable launcher probes the WebKitGTK 4.1 and GTK 3 build, then uses the bundled GTK-free executable if the probe fails. The 3D child view uses X11 or XWayland. |
+| Windows x64 | Extract the entire ZIP. An installed WebView2 runtime enables 3D. The GNU build ships its loader DLL and the MSVC build links the loader. The app can render in 2D when creating the WebView fails. |
+| macOS Intel and Apple silicon | The DMG contains a universal app using the system WebView. Local builds use an ad hoc signature. System policy may block an unsigned or unnotarized distribution. |
+
+All builds need a graphical desktop and OpenGL support. The 3D view also needs WebGL. Set `AGENTVILLE_2D=1` before launch to skip it. No WebView installer runs. A portable package still depends on the system graphics stack and OS libraries compatible with its build host.
+
+## Direct connections
+
+**Connect AI** lists the following adapters. A connection retrieves a catalog. Select an available text model for the resident and review the endpoint before authorizing a task. Provider access, supported models, quotas and prices vary. A successful catalog request is insufficient to establish inference access or structured output quality.
+
+| Selection | Connection and turn format |
+| --- | --- |
+| ChatGPT · browser sign-in | The packaged OpenAI Codex app-server handles browser login and lists account models. No separately installed CLI required. |
+| OpenAI, xAI | Provider API key and Responses requests |
+| Anthropic | API key and Messages requests |
+| Google Gemini | API key and generateContent requests |
+| OpenRouter, Mistral, Groq | Provider key and Chat Completions requests |
+| OpenCode Zen (Console) | Console catalog and OpenAI-format inference |
+| OpenAI-compatible | Supply a trusted base URL with model discovery and Chat Completions support. HTTPS is required outside loopback. A key is optional only on loopback. |
+
+Direct API connections use one in-memory session per provider. Connecting sends the entered key to the selected endpoint to discover models. **Accounts → Sign out** clears that connection without revoking the key at its issuer. The direct adapters do not import environment credentials. Model ordering adapts algorithms from T3 Code. The native desktop makes its own requests.
+
+**Packaged ChatGPT** uses the matching unmodified [Codex app-server 0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0) beside the executable. AgentVille checks its SHA-256 before launch and uses a temporary home and ephemeral authentication. Follow the sign-in link in a browser. Keep that URL private. No pre-existing Codex session or API key is needed. Reconnect after exit or an interrupted helper session. Managed system configuration can prevent isolation. If the helper is missing or damaged, reinstall the complete package. A plain Cargo build can still use direct API connections.
+
+## Data, controls and checks
+
+- **Direct AI** sends the task and resident role instructions for a single text response. Prior replies, project memory and files are outside that request. **Steer** stops the current request so you can change and authorize a new one. **Stop AI** requests cancellation and prevents subsequent team turns. Already transmitted work may still use quota. There is no spending cap.
+- **Coding team** accepts 1–16 selected UTF-8 source or text files, up to 64 KiB each and 192 KiB combined. Choose simple, distinct basenames, including across folders and letter case. Hidden files, unsupported extensions, links and suspected credentials can block selection. Provider limits may be lower. The ChatGPT helper limits combined instructions and input to 64 KiB, including context and review material.
+- Each of the three roles receives its own instructions, the objective, filenames and full selected text. Absolute source paths are omitted from the generated file list. Different roles can use different providers. Plans pass to the Builder and proposed diffs and check results pass to the Reviewer. Review every destination and remove private material yourself.
+- Only edits to selected files are accepted. Checks cover source changes, credential patterns, text limits, conflict markers and JSON or TOML syntax. Other formats receive text checks only. A Reviewer verdict is a model judgment. No command, compiler or test suite runs. Export requires approval, rechecks the source and writes a new folder with the selected basenames. Inspect and test the result independently.
+- Local project records and role files are unencrypted. The data directory defaults to `~/.local/share/agentville` on Linux, `%LOCALAPPDATA%\agentville` on Windows or `~/Library/Application Support/agentville` on macOS. Existing macOS data under `~/.local/share` takes precedence. `XDG_DATA_HOME` changes the base directory and `AGENTVILLE_HOME` overrides the full path. Protect this directory and exported copies.
+
+Local tests use synthetic responses and fixtures. They cannot establish live provider login, billing, availability, retention behavior or output quality. Package checks verify layout and launch behavior separately from provider operation.
+
+## Optional T3 supervision
+
+**Supervised work** delegates provider access to an installed T3 Code runtime. For the CLI path, put `t3` on PATH and create an idle top-level approval-required thread named `AgentVille Ada` in a registered T3 project. Launch `agentville /path/to/project`, then use **Project settings → Connect / discover** and **Edit agent** to bind the project and select the matching instance and model. The optional MCP adapter uses an operator-supplied outside-agent grant in memory. Neither path reads the T3 database.
+
+### Reference surface
 
 Reviewed the [driver registry](https://github.com/pingdotgg/t3code/blob/cab04cb3b2979f03277858dfab9d4a8e24a78090/apps/server/src/provider/builtInDrivers.ts), [thread CLI](https://github.com/pingdotgg/t3code/blob/cab04cb3b2979f03277858dfab9d4a8e24a78090/apps/server/src/cli/thread.ts) and [MCP contracts](https://github.com/pingdotgg/t3code/blob/cab04cb3b2979f03277858dfab9d4a8e24a78090/packages/contracts/src/orchestratorMcp.ts) at cab04cb3b2979f03277858dfab9d4a8e24a78090. The source pin describes a later CLI than the installed 0.1.17. Only the shared command subset below is used. No assumption of availability of newer flags such as fresh context is required.
 
-| Native route | Where to configure access in T3 or its provider |
+| Optional T3 route | Where to configure access in T3 or its provider |
 | --- | --- |
 | Codex | CLI browser/device, existing account environment or API key |
 | Claude Code | CLI login, config directory, supported key or cloud provider |
@@ -22,14 +62,14 @@ Reviewed the [driver registry](https://github.com/pingdotgg/t3code/blob/cab04cb3
 
 Both transports accept all eleven routes. CLI discovery identifies existing supervised threads. MCP discovery uses native instance and model IDs and can launch a new supervised thread. There is no driver allowlist or conversion between auth methods. Availability depends on the native installation, account, license, host OS and support for approval-required execution. Unavailable or unsupervised T3 configurations cannot be used for T3 dispatch.
 
-## Checks and limits
+### Checks and limits
 
 - During the 0.1 JavaScript implementation check on Linux with T3 v0.1.17, read-only native discovery reached the running companion. One registered project was visible. Its four full-access threads were excluded. A zero-message thread inspection returned project, runtime mode, instance, model, run and pending-request metadata. No provider turn, login or account change was attempted.
 - `./agentville --probe /path/to/project` checks `t3 thread list --project <folder> --json` and prints counts only. Discovery is explicit. AgentVille does not expose unrelated thread titles or transcripts in the GUI.
 - At dispatch, `t3 thread show <id> --messages 0 --json` checks identity, settings and pending work. The subsequent `t3 thread send <id> - --json` reads the prompt on stdin. A matching started receipt and run ID are required. Polling checks the same thread and run. The CLI's start command can inherit an unsafe project default, so AgentVille never invokes it.
 - `cargo test --locked` uses local fixtures for supervision, consent, pending requests, duplicate delivery, interruption, restart and reconciliation. No vendor login, actual inference, paid usage, live permission prompt or live interrupt has been validated in the Rust port. Recheck the CLI contract and run a separately authorized supervised trial before relying on a route.
 
-## Outside-agent MCP contract
+### Outside-agent MCP contract
 
 Based on the pinned [outside-agent guide](https://github.com/pingdotgg/t3code/blob/cab04cb3b2979f03277858dfab9d4a8e24a78090/docs/user/outside-agents.md), [HTTP bridge](https://github.com/pingdotgg/t3code/blob/cab04cb3b2979f03277858dfab9d4a8e24a78090/apps/server/src/mcp/AcpMcpStdioBridge.ts) and [mode limit](https://github.com/pingdotgg/t3code/blob/cab04cb3b2979f03277858dfab9d4a8e24a78090/apps/server/src/mcp/McpInvocationContext.ts).
 
@@ -39,11 +79,13 @@ Based on the pinned [outside-agent guide](https://github.com/pingdotgg/t3code/bl
 - `t3_thread_send` uses queue mode for a confirmed follow-up on an idle thread, or steer mode for confirmed active steering. A steer receipt must match the original run. T3 accepts no run ID as a precondition for sending. `t3_thread_interrupt` supplies the exact run ID and omits the broader thread-wide stop flag. An interrupted or cancelled matching terminal state is required before reporting a confirmed native stop.
 - A loopback fixture exercises negotiation, mode headers, session cleanup and redaction. Engine tests inject native replies for launch, steering races, delayed receipts, interruption and recovery. These are contract tests only. No real MCP grant or billable turn was used.
 
-## Collaboration boundary
+## Optional 5.x team workflows
+
+The **Team workflow** dialog keeps its own configuration and authorization. The following requirements apply only to these older workflows. The ChatGPT route here is distinct from the browser connection under **Connect AI**.
 
 Scripted and Codex workflows use the same coordinator and accept a single structured response per turn. These modes require a saved local roster with one Chief and at least two teammates. They never dispatch through T3 or reuse a T3 session. Scripted mode supplies fixture responses locally. Each live run requires explicit confirmation of the route, model, saved brief, team and turn ceiling (1–30, default 20 for written work and 30 for coding). Both live routes share a single slot across projects. The resident’s direct provider configuration stays unchanged.
 
-**ChatGPT sign-in** (`chatgpt`) requires native Codex CLI 0.180.0 on PATH, a file-backed ChatGPT session in the default Codex home or absolute `CODEX_HOME`, and access to `gpt-6-luna`. AgentVille starts a separate stdio app-server with a private temporary working directory, isolated logs and SQLite state, a cleared environment and explicit provider options. It checks the CLI version, effective settings, ChatGPT auth method and default workspace origin before submitting a brief. Codex owns its credentials and may refresh them. AgentVille requests neither tokens nor refreshes. AgentVille never initiates a login, retries a failed provider request or switches providers. A correction after a completed team reply uses a new counted turn.
+**ChatGPT sign-in** (`chatgpt`) requires native Codex CLI 0.180.0 on PATH, a file-backed ChatGPT session in the default Codex home or absolute `CODEX_HOME`, and access to `gpt-6-luna`. AgentVille starts a separate stdio app-server with a private temporary working directory, isolated logs and SQLite state, a cleared environment and explicit provider options. It checks the CLI version, effective settings, ChatGPT auth method and default workspace origin before submitting a brief. Codex owns its credentials and may refresh them. AgentVille requests neither tokens nor refreshes. This legacy route never initiates a login, retries a failed provider request or switches providers. A correction after a completed team reply uses a new counted turn.
 
 On Linux, install **bubblewrap** for the Codex sandbox. AgentVille sets the Codex process’s `PATH` to `/usr/bin:/bin`, so install `bwrap` in one of those directories. A missing sandbox dependency can trigger a Codex configuration warning. AgentVille stops the run on any `configWarning`.
 
@@ -67,7 +109,7 @@ Locked Rust tests drive the offline exercise and inject synthetic model response
 
 ## Python coding teams
 
-The [two-program workflow](README.md#try-a-python-coding-team-on-linux) uses the ChatGPT sign-in route above, with one Chief, two file owners and a separate reviewer. Saving records the Git base commit. The authorization covers that saved revision and the chosen turn limit. Creating a local branch requires a separate decision after reviewing the result.
+The optional two-program workflow uses the ChatGPT sign-in route above, with one Chief, two file owners and a separate reviewer. Saving records the Git base commit. The authorization covers that saved revision and the chosen turn limit. Creating a local branch requires a separate decision after reviewing the result.
 
 - **Host.** Use a 64-bit GNU/Linux installation (x86_64 or aarch64) with a Debian-style layout, Git on PATH, `/usr/bin/python3` and `/usr/bin/bwrap`. Bubblewrap must support `--disable-userns` and `--assert-userns-disabled`. The host must permit user and cgroup namespaces, seccomp and `close_range` with `CLOSE_RANGE_CLOEXEC`. The sandbox was tested on x86_64 with bubblewrap 0.11.1 and Python 3.14.
 - **Project.** Use an absolute path to an ordinary, trusted local Git repository. Linked worktrees, alternate object stores, configuration includes, filters and extra Git configuration can prevent use. Keep credential-like content and filenames associated with secrets or tests out of the selected inputs.
@@ -76,7 +118,7 @@ The [two-program workflow](README.md#try-a-python-coding-team-on-linux) uses the
 
 ## Repository teams
 
-The [Repository team workflow](README.md#try-a-repository-team) uses the same signed-in Codex route and separate branch confirmation as Python teams. Choose the Chief, two or three owners and a separate reviewer from the local residents.
+The optional Repository team workflow uses the same signed-in Codex route and separate branch confirmation as Python teams. Choose the Chief, two or three owners and a separate reviewer from the local residents.
 
 On macOS and Windows use [local Docker checks](#local-docker-checks). Linux can use either runner. Both require Git and native Codex CLI 0.180.0 with ChatGPT sign-in. Use trusted absolute PATH entries. The desktop also checks `~/.local/bin`, `~/.codex/bin` for Codex and `~/.docker/bin` for Docker. macOS checks Homebrew and Docker Desktop application paths. Windows checks the standard Program Files locations for Git and Docker Desktop.
 
