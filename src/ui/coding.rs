@@ -224,6 +224,33 @@ fn check_results(ui: &mut Ui, results: &[Value]) {
     }
 }
 
+fn diff_view(ui: &mut Ui, diff: &str) {
+    let colors = palette(ui.ctx());
+    let mut patch = egui::text::LayoutJob::default();
+    for line in diff.split_inclusive('\n') {
+        let color = match line.as_bytes().first() {
+            Some(b'+') => colors.accent,
+            Some(b'-') => colors.danger,
+            Some(b'@') => colors.muted,
+            _ => colors.ink,
+        };
+        patch.append(
+            line,
+            0.,
+            egui::TextFormat::simple(egui::FontId::monospace(14.), color),
+        );
+    }
+    egui::ScrollArea::horizontal()
+        .id_salt("proposal-diff")
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(patch)
+                    .wrap_mode(egui::TextWrapMode::Extend)
+                    .selectable(true),
+            );
+        });
+}
+
 pub(super) fn evidence(ui: &mut Ui, run: &Value) {
     let c = &run["coding"];
     if !c.is_object() {
@@ -249,6 +276,18 @@ pub(super) fn evidence(ui: &mut Ui, run: &Value) {
             "No integrated check results yet. Candidate checks apply to individual proposals.",
         );
     }
+    if !s(c, "diff").is_empty() {
+        if let Some(warning) = repository::review_warning(run) {
+            ui.label(
+                RichText::new(warning)
+                    .strong()
+                    .color(palette(ui.ctx()).danger),
+            );
+        }
+        ui.collapsing("Review diff", |ui| {
+            diff_view(ui, s(c, "diff"));
+        });
+    }
     for task in rows(&run["pod"], "tasks") {
         let candidate = rows(task, "results");
         if !candidate.is_empty() {
@@ -259,18 +298,6 @@ pub(super) fn evidence(ui: &mut Ui, run: &Value) {
                 });
             });
         }
-    }
-    if !s(c, "diff").is_empty() {
-        if let Some(warning) = repository::review_warning(run) {
-            ui.label(
-                RichText::new(warning)
-                    .strong()
-                    .color(palette(ui.ctx()).danger),
-            );
-        }
-        ui.collapsing("Review diff", |ui| {
-            ui.monospace(s(c, "diff"));
-        });
     }
     if !s(c, "branch").is_empty() {
         ui.strong("Local branch created");

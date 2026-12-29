@@ -72,9 +72,7 @@ impl App {
                 if primary(ui, submit) {
                     self.send(form, &key);
                 }
-                if self.drafts.edits.contains_key(&key)
-                    && ui.small_button("Discard draft").clicked()
-                {
+                if self.drafts.edits.contains_key(&key) && ui.button("Discard draft").clicked() {
                     self.drafts.edits.remove(&key);
                 }
             });
@@ -113,104 +111,116 @@ impl App {
     }
     fn resident(&mut self, ui: &mut Ui, p: &Value, a: &Value, conn: &Value) {
         let sim = a["provider"] == "sim";
+        let colors = palette(ui.ctx());
+        let direct_status = self.direct.status(s(a, "id"));
+        let running = direct_status.is_some();
+        let status = direct_status.unwrap_or(s(a, "status"));
+        let name = s(a, "name");
+        let role = s(a, "role");
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(46., 46.), egui::Sense::hover());
-            let center = r.center();
+            let (r, _) = ui.allocate_exact_size(egui::vec2(40., 40.), egui::Sense::hover());
             let painter = ui.painter();
-            painter.circle_filled(center, 23., palette(ui.ctx()).ink);
-            let initial = s(a, "name")
-                .chars()
-                .next()
-                .unwrap_or('?')
-                .to_uppercase()
-                .to_string();
+            painter.circle_filled(r.center(), 20., colors.soft);
             painter.text(
-                center,
+                r.center(),
                 egui::Align2::CENTER_CENTER,
-                initial,
-                egui::FontId::proportional(22.),
-                palette(ui.ctx()).surface,
-            );
-            let dot = center + egui::vec2(16., 16.);
-            painter.circle_filled(dot, 7., palette(ui.ctx()).surface);
-            painter.circle_filled(
-                dot,
-                5.,
-                if attention(a) {
-                    palette(ui.ctx()).danger
-                } else if busy(a) {
-                    palette(ui.ctx()).accent
-                } else {
-                    palette(ui.ctx()).muted
-                },
+                name.chars()
+                    .next()
+                    .unwrap_or('?')
+                    .to_uppercase()
+                    .to_string(),
+                bold(20.),
+                colors.accent,
             );
             ui.add_space(4.);
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 3.;
-                small(
-                    ui,
-                    if a["chief"] == true {
-                        "TEAM  /  CHIEF"
-                    } else {
-                        "TEAM  /  RESIDENT"
-                    },
-                );
-                heading(ui, s(a, "name"));
+                ui.spacing_mut().item_spacing.y = 2.;
+                ui.add(egui::Label::new(RichText::new(name).font(bold(22.))).truncate())
+                    .on_hover_text(name);
+                let role = if a["chief"] == true && !role.to_lowercase().contains("chief") {
+                    format!("Chief · {role}")
+                } else {
+                    role.to_owned()
+                };
+                let mut chars = status.chars();
+                let state = match chars.next() {
+                    Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+                    None => "Idle".to_owned(),
+                };
+                let color = if attention(a) {
+                    colors.attention
+                } else if running || busy(a) {
+                    colors.accent
+                } else {
+                    colors.muted
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(role).size(14.).color(colors.muted));
+                    ui.label(RichText::new(format!("· {state}")).size(14.).color(color));
+                });
             });
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(s(a, "role"));
-            ui.label(
-                RichText::new(format!(
-                    " ·  {}",
-                    self.direct
-                        .status(s(a, "id"))
-                        .unwrap_or(s(a, "status"))
-                        .to_uppercase()
-                ))
-                .size(12.)
-                .color(if attention(a) {
-                    palette(ui.ctx()).danger
-                } else {
-                    palette(ui.ctx()).accent
-                }),
-            );
-        });
+        ui.add_space(4.);
         if let Some(err) = a["roleError"].as_str() {
             ui.colored_label(palette(ui.ctx()).danger, err);
         }
-        let running = self.direct.status(s(a, "id")).is_some();
         if !running && a["phase"] != "workflow" && !busy(a) {
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.direct.legacy, false, "Direct AI");
-                ui.selectable_value(
-                    &mut self.direct.legacy,
-                    true,
-                    if sim { "Simulator" } else { "T3" },
-                );
-            });
+            let alternative = if sim { "Simulator" } else { "T3" };
+            egui::Frame::new()
+                .fill(colors.canvas)
+                .corner_radius(10)
+                .inner_margin(4)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        let width = (ui.available_width() - 4.) / 2.;
+                        for (legacy, label) in [(false, "Direct AI"), (true, alternative)] {
+                            let button = if self.direct.legacy == legacy {
+                                egui::Button::selectable(
+                                    true,
+                                    RichText::new(label).font(bold(15.)).color(colors.ink),
+                                )
+                                .fill(colors.soft)
+                                .stroke(Stroke::new(1.0_f32, colors.accent))
+                            } else {
+                                egui::Button::selectable(
+                                    false,
+                                    RichText::new(label).color(colors.muted),
+                                )
+                            };
+                            if ui.add_sized([width, 32.], button).clicked() {
+                                self.direct.legacy = legacy;
+                            }
+                        }
+                    });
+                });
         }
         if (running || !self.direct.legacy) && !busy(a) && a["phase"] != "workflow" {
             self.direct.controls(ui, p, a);
-            ui.separator();
         } else {
             self.dispatch_panel(ui, p, a);
             if a["phase"] == "workflow" {
                 return;
             }
         }
+        ui.add_space(8.);
+        ui.separator();
         let unread = rows(p, "mail")
             .iter()
             .filter(|m| m["to"] == a["id"] && m["read"] == false)
             .count();
         if ui
-            .link(format!("Mailroom  ·  {unread} unread for {}", s(a, "name")))
+            .link(if unread == 0 {
+                "Mailroom".into()
+            } else {
+                format!("Mailroom · {unread} unread")
+            })
             .clicked()
         {
             self.selected = "mail".into();
             return;
         }
-        egui::CollapsingHeader::new("Edit agent").show(ui, |ui| {
+        ui.collapsing("Edit agent", |ui| {
             small(ui, format!("roles/{}", s(a, "roleFile")));
             if !s(a, "threadId").is_empty() {
                 small(ui, format!("Thread  ·  {}", s(a, "threadId")));
@@ -232,30 +242,6 @@ impl App {
     fn dispatch_panel(&mut self, ui: &mut Ui, p: &Value, a: &Value) {
         let sim = a["provider"] == "sim";
         let mcp = a["transport"] == "mcp";
-        small(
-            ui,
-            if sim {
-                "Offline simulator  /  local".to_owned()
-            } else {
-                format!("{}  /  {}", s(a, "provider"), s(a, "model"))
-            },
-        );
-        if !s(a, "task").is_empty() {
-            ui.separator();
-            small(ui, "LATEST TASK");
-            ui.label(s(a, "task"));
-        }
-        if !s(a, "output").is_empty() {
-            ui.colored_label(
-                if attention(a) {
-                    palette(ui.ctx()).danger
-                } else {
-                    palette(ui.ctx()).accent
-                },
-                s(a, "output"),
-            );
-        }
-        ui.separator();
         if a["phase"] == "workflow" {
             if primary(ui, "View team workflow") {
                 self.selected = "workflow".into();
@@ -267,11 +253,55 @@ impl App {
             );
             return;
         }
-        title(ui, "Dispatch work");
+        let q = rows(a, "queue");
+        if busy(a) || attention(a) || !q.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                let stop = if sim { "Stop" } else if mcp { "Stop run" } else { "Stop locally" };
+                if danger(ui, stop) {
+                    self.send(json!({"type":"stop","agent":a["id"],"attempt":a["attempt"]}), "");
+                }
+                if a["status"] == "unknown" && ui.button("Reconcile").clicked() {
+                    let body = format!(
+                        "Confirm you checked {} in T3, stopped any remaining work and reviewed side effects. AgentVille will verify the thread is idle.",
+                        s(a, "name")
+                    );
+                    self.confirm(
+                        json!({"type":"reconcile","agent":a["id"],"attempt":a["attempt"]}),
+                        "", "Reconcile", body,
+                    );
+                }
+            });
+            if !q.is_empty() {
+                small(ui, "Stopping also clears the queue.");
+            }
+        }
+        if !sim {
+            small(ui, format!("{} · {}", s(a, "provider"), s(a, "model")));
+        }
+        if !s(a, "task").is_empty() {
+            if busy(a) {
+                egui::ScrollArea::vertical()
+                    .id_salt("current-task")
+                    .max_height(68.)
+                    .show(ui, |ui| {
+                        ui.strong(s(a, "task"));
+                    });
+            } else {
+                ui.collapsing("Previous task", |ui| ui.label(s(a, "task")));
+            }
+        }
+        if !s(a, "output").is_empty() {
+            let output = s(a, "output");
+            if attention(a) {
+                ui.colored_label(palette(ui.ctx()).danger, output);
+            } else {
+                ui.label(RichText::new(output).size(16.));
+            }
+        }
         small(
             ui,
             if sim {
-                "An 8-second simulation. No providers or tools. Steer redirects a running task."
+                "8-second offline simulation. Steer redirects a running task."
             } else if mcp {
                 "Supervised MCP. Review approvals and output in T3. Stop targets the active run."
             } else {
@@ -292,16 +322,18 @@ impl App {
         let key = self.key("task");
         let base = json!({"text":""});
         let mut draft = self.drafts.get(&key, base.clone());
-        field(ui, &mut draft, "text", "Task or instruction", 4);
+        field(ui, &mut draft, "text", "Task or instruction", 3);
         self.drafts.edit(&key, &base, &draft);
         let text = s(&draft, "text");
         ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(!busy(a), |ui| {
-                if primary(ui, "Run now") {
-                    self.dispatch(p, a, "run", text, &key);
-                }
-            });
-            if ui.button("Queue").clicked() {
+            if !busy(a) && primary(ui, "Run now") {
+                self.dispatch(p, a, "run", text, &key);
+            }
+            if ui
+                .button("Queue")
+                .on_hover_text("Queued work waits for a manual start.")
+                .clicked()
+            {
                 self.dispatch(p, a, "queue", text, &key);
             }
             if ui
@@ -310,22 +342,9 @@ impl App {
             {
                 self.dispatch(p, a, "steer", text, &key);
             }
-            let stop = if sim { "Stop" } else if mcp { "Stop run" } else { "Stop locally" };
-            if danger(ui, stop) {
-                self.send(json!({"type":"stop","agent":a["id"],"attempt":a["attempt"]}), "");
-            }
-            if a["status"] == "unknown" && ui.button("Reconcile").clicked() {
-                let body = format!(
-                    "Confirm you checked {} in T3, stopped any remaining work and reviewed side effects. \
-                     AgentVille will verify the thread is idle.", s(a,"name"));
-                self.confirm(
-                    json!({"type":"reconcile","agent":a["id"],"attempt":a["attempt"]}),
-                    "", "Reconcile", body);
-            }
         });
-        let q = rows(a, "queue");
-        title(ui, &format!("Queue  ·  {}", q.len()));
-        if q.is_empty() {
+        if !q.is_empty() {
+            title(ui, &format!("Queue · {}", q.len()));
             small(ui, "Queued work waits for a manual start.");
         }
         for (i, item) in q.iter().enumerate() {
@@ -334,7 +353,6 @@ impl App {
                 self.dispatch(p, a, "run", item.as_str().unwrap_or_default(), "");
             }
         }
-        ui.separator();
     }
     pub(super) fn dispatch(&mut self, p: &Value, a: &Value, kind: &str, text: &str, key: &str) {
         let cmd = json!({"type":kind,"agent":a["id"],"text":text,"contextId":a["contextId"],"runId":a["runId"]});
@@ -483,6 +501,7 @@ impl App {
 
     fn settings(&mut self, ui: &mut Ui, p: &Value, conn: &Value) {
         heading(ui, "Project settings");
+        small(ui, s(p, "name"));
         title(ui, "Shared memory");
         self.form(
             ui,
@@ -493,7 +512,17 @@ impl App {
         ui.separator();
         self.memories(ui, p);
         ui.separator();
-        title(ui, "T3 connection");
+        ui.collapsing("New project", |ui| {
+            self.form(
+                ui,
+                json!({"type":"createProject","name":""}),
+                "Create project",
+                |ui, f| field(ui, f, "name", "Town name", 1),
+            );
+        });
+        ui.collapsing("T3 connection", |ui| self.t3_connection(ui, p, conn));
+    }
+    fn t3_connection(&mut self, ui: &mut Ui, p: &Value, conn: &Value) {
         ui.label(s(conn, "detail"));
         small(
             ui,
@@ -548,14 +577,6 @@ impl App {
                 }
             });
         }
-        ui.separator();
-        title(ui, "New project");
-        self.form(
-            ui,
-            json!({"type":"createProject","name":""}),
-            "Create project",
-            |ui, f| field(ui, f, "name", "Town name", 1),
-        );
     }
     fn mail(&mut self, ui: &mut Ui, p: &Value) {
         heading(ui, "Mailroom");
@@ -633,7 +654,7 @@ impl App {
         {
             ui.separator();
             if pods {
-                small(ui, if i < 2 { "ACTIVE" } else { "QUEUED" });
+                small(ui, if i < 2 { "Active" } else { "Queued" });
                 ui.strong(s(m, "name"));
                 ui.label(s(m, "objective"));
             } else {
