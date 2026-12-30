@@ -4,11 +4,9 @@ AgentVille is a desktop workspace for a team of AI residents. Give one resident 
 
 ## Download AgentVille 6.1.0
 
-| Platform | Download and install | Other options |
-| --- | --- | --- |
-| Windows x64 | **[Windows installer](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-windows-x86_64-setup.exe)** — Run Setup, then open AgentVille from Start. | Extract the [portable ZIP](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-windows-x86_64.zip) and open `AgentVille.exe`. |
-| macOS (Apple silicon or Intel) | **[Universal DMG](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-macos-universal.dmg)** — Open the disk image and drag AgentVille to Applications. | — |
-| Linux x86-64 | **[AppImage](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-linux-x86_64.AppImage)** — Make the file executable and open it. | Install the [Debian or Ubuntu package](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-linux-amd64.deb) with your package manager, or extract the [portable archive](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-linux-x86_64.tar.gz) and run `./AgentVille/agentville`. |
+- **[Windows x64 installer](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-windows-x86_64-setup.exe)** — Run Setup, then open AgentVille from Start. For a portable copy, extract the [Windows ZIP](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-windows-x86_64.zip) and open `AgentVille.exe`.
+- **[macOS universal DMG](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-macos-universal.dmg)** — On Apple silicon or Intel, open the disk image and drag AgentVille to Applications.
+- **[Linux x86-64 AppImage](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-linux-x86_64.AppImage)** — Make the file executable and open it. On Debian or Ubuntu, install the [.deb package](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-linux-amd64.deb) with your package manager. For a portable copy, extract the [Linux archive](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-linux-x86_64.tar.gz) and run `./AgentVille/agentville`.
 
 [Release page](https://github.com/oskip0906/agentville/releases/tag/v6.1.0) · [SHA-256 checksums](https://github.com/oskip0906/agentville/releases/download/v6.1.0/SHA256SUMS) · [Third-party notices](https://github.com/oskip0906/agentville/releases/download/v6.1.0/THIRD-PARTY-NOTICES.txt) · [System requirements](COMPATIBILITY.md#desktop-packages)
 
