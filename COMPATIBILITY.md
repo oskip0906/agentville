@@ -5,8 +5,8 @@
 | Package | Desktop requirements and fallback |
 | --- | --- |
 | Linux x86-64 | A compatible glibc desktop, X11 or Wayland, keyboard libraries and working graphics drivers. The Debian package declares GTK and WebKit dependencies. The AppImage and portable tarball include both desktop builds. The portable launcher probes the WebKitGTK 4.1 and GTK 3 build, then uses the bundled GTK-free executable if the probe fails. The 3D child view uses X11 or XWayland. |
-| Windows x64 | Use the per-user installer or extract the entire ZIP. Local installers are unsigned and may be blocked by system policy. An installed WebView2 runtime enables 3D. The GNU build ships its loader DLL and the MSVC build links the loader. The app can render in 2D when creating the WebView fails. |
-| macOS Intel and Apple silicon | The DMG contains a universal app using the system WebView. Local builds use an ad hoc signature. System policy may block an unsigned or unnotarized distribution. |
+| Windows x64 | Use the per-user installer or extract the entire ZIP. Both 6.1.0 packages are unsigned and may be blocked by system policy. An installed WebView2 runtime enables 3D. The GNU build ships its loader DLL and the MSVC build links the loader. The app can render in 2D when creating the WebView fails. |
+| macOS Intel and Apple silicon | The DMG contains a universal app using the system WebView. The 6.1.0 app has an ad hoc signature and is not notarized. System policy may block it. |
 
 All builds need a graphical desktop and OpenGL support. The 3D view also needs WebGL. Set `AGENTVILLE_2D=1` before launch to skip it. No WebView installer runs. A portable package still depends on the system graphics stack and OS libraries compatible with its build host.
 

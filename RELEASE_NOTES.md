@@ -8,7 +8,7 @@
 
 ## Upgrading from 6.0
 
-Back up [local project data](COMPATIBILITY.md#data-controls-and-checks) and install or extract the complete package. The [build instructions](packaging/README.md) cover local packages. There is no public 6.1.0 release. See [earlier releases](https://github.com/oskip0906/agentville/releases) for older downloads.
+Back up [local project data](COMPATIBILITY.md#data-controls-and-checks), then [download AgentVille 6.1.0](https://github.com/oskip0906/agentville/releases/tag/v6.1.0) and follow the [installation steps for your platform](README.md#download-agentville-610).
 
 Provider sessions still end when you quit. Switching projects clears draft tasks, follow-up history and file selections. Existing scripted, supervised and Codex workflows remain available under **Team workflow**. See the [desktop guide](README.md) for controls and examples.
 
