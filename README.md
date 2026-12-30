@@ -2,19 +2,29 @@
 
 AgentVille is a desktop workspace for a team of AI residents. Give one resident a task, ask a team to draft and review a document, or propose changes to files you choose. You can explore the town and try a scripted handoff offline.
 
-[Earlier releases](https://github.com/oskip0906/agentville/releases) · [Provider and platform support](COMPATIBILITY.md) · [Release notes](RELEASE_NOTES.md) · [Build packages](packaging/README.md)
+## Download AgentVille 6.1.0
+
+| Platform | Download and install | Other options |
+| --- | --- | --- |
+| Windows x64 | **[Windows installer](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-windows-x86_64-setup.exe)** — Run Setup, then open AgentVille from Start. | Extract the [portable ZIP](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-windows-x86_64.zip) and open `AgentVille.exe`. |
+| macOS (Apple silicon or Intel) | **[Universal DMG](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-macos-universal.dmg)** — Open the disk image and drag AgentVille to Applications. | — |
+| Linux x86-64 | **[AppImage](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-linux-x86_64.AppImage)** — Make the file executable and open it. | Install the [Debian or Ubuntu package](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-linux-amd64.deb) with your package manager, or extract the [portable archive](https://github.com/oskip0906/agentville/releases/download/v6.1.0/AgentVille-6.1.0-linux-x86_64.tar.gz) and run `./AgentVille/agentville`. |
+
+[Release page](https://github.com/oskip0906/agentville/releases/tag/v6.1.0) · [SHA-256 checksums](https://github.com/oskip0906/agentville/releases/download/v6.1.0/SHA256SUMS) · [Third-party notices](https://github.com/oskip0906/agentville/releases/download/v6.1.0/THIRD-PARTY-NOTICES.txt) · [System requirements](COMPATIBILITY.md#desktop-packages)
+
+**Before installing** — Windows packages are unsigned. The Mac app has an ad hoc signature and is not notarized. System policies may block either app. Both were built and inspected on Linux without launch testing on Windows or macOS. The Linux AppImage and extracted Debian app passed launch tests.
+
+Back up [project data](COMPATIBILITY.md#data-controls-and-checks) before upgrading. Keep all package files together. Uninstalling the Windows setup version leaves project data in place.
 
 ![Town in the light Harbor theme with Ada selected in the meeting square and her Direct AI panel open](docs/agentville.png)
 
 ## Open the desktop app
 
-For 6.1.0, [build a package](packaging/README.md) or use a local build. **Keep its files together.** Direct AI and both AI teams work without T3 Code, a separate Codex installation, Git, Docker or a language runtime. A live task needs access to the provider you choose.
-
-- **Windows x64** — Run the per-user setup EXE and open AgentVille from Start, or extract the ZIP and open `AgentVille.exe`. Uninstalling the setup version leaves your project data in place.
-- **macOS, Apple silicon or Intel** — Open the DMG and drag AgentVille to Applications.
-- **Linux x86-64** — Extract the portable tarball and run `./AgentVille/agentville`. If you have an AppImage, make it executable and open it. On compatible Debian-based systems, install a local `.deb` with your package manager.
+Direct AI and both AI teams work without T3 Code, a separate Codex installation, Git, Docker or a language runtime. A live task needs access to the provider you choose.
 
 Town uses an available system WebView for 3D. The native 2D view works without it. Set `AGENTVILLE_2D=1` before launch to start in 2D. See [desktop requirements](COMPATIBILITY.md#desktop-packages) for graphics, system library and signing limits.
+
+[Earlier releases](https://github.com/oskip0906/agentville/releases) · [Provider and platform support](COMPATIBILITY.md) · [Release notes](RELEASE_NOTES.md) · [Build packages](packaging/README.md)
 
 ## Find your way around
 

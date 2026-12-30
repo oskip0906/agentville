@@ -57,6 +57,6 @@ Only AgentVille is combined with `lipo`. Both original helper executables stay i
 
 [The CI template](../ci/test.yml) covers native tests and package builds. On Linux it also exercises the GTK-free build, launcher selection, argument forwarding and rejection of tampered inputs.
 
-The local 6.1.0 Windows and macOS builds use cross-compilation on Linux. The scripts above run on their respective target systems. The Windows installer is unsigned and the macOS app is ad hoc signed without notarization. OS policy may block either package. Inspecting the files on Linux cannot verify native installation or launch.
+The Windows and macOS packages for [6.1.0](https://github.com/oskip0906/agentville/releases/tag/v6.1.0) were cross-compiled on Linux. The scripts above run on their respective target systems. The Windows installer is unsigned and the macOS app is ad hoc signed without notarization. OS policy may block either package. Inspecting the files on Linux cannot verify native installation or launch.
 
 Test each archive on a clean target desktop before distribution. Check 2D startup, optional 3D and offline workflows without credentials. Live provider trials require separate authorization.
